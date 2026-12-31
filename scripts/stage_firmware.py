@@ -55,6 +55,8 @@ def stage(source, output):
     template = source / "Platforms/Xiaomi/whyredPkg"
     pkg = output / "Platforms/Meizu/m1721Pkg"
     files = {"m1721.dsc": (SRC / "m1721.dsc").read_bytes()}
+    files["Drivers/M1721ProbeDxe/M1721ProbeDxe.c"] = (SRC / "M1721ProbeDxe.c").read_bytes()
+    files["Drivers/M1721ProbeDxe/M1721ProbeDxe.inf"] = (SRC / "M1721ProbeDxe.inf").read_bytes()
     for name in ("MemoryMapLib", "ConfigurationMapLib"):
         inf = f"Library/{name}/{name}.inf"
         files[inf] = (template / inf).read_bytes()
@@ -65,6 +67,8 @@ def stage(source, output):
         lines = [line for line in text.splitlines()
                  if "WhyredBootMemoryDxe" not in line and
                  not (line.lstrip().startswith("#") and "whyred" in line.lower())]
+        if rel == "Include/DXE.inc":
+            lines.append("  INF m1721Pkg/Drivers/M1721ProbeDxe/M1721ProbeDxe.inf")
         require(not any("whyredPkg/" in line for line in lines), "unexpected donor dependency")
         files[rel.replace("whyred", "m1721")] = ("\n".join(lines) + "\n").encode()
     for name, data in files.items():

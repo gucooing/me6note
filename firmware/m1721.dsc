@@ -59,3 +59,4 @@
   UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
   UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
   DarwinBootPkg/Driver/DarwinBoot.inf
+  m1721Pkg/Drivers/M1721ProbeDxe/M1721ProbeDxe.inf
