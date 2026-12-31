@@ -40,10 +40,11 @@ def check_layout():
             require(end <= 0x40000000, "MMIO in DRAM")
         regions[name] = (addr, size)
     config = tomllib.loads((SRC / "m1721.toml").read_text(encoding="utf8"))
-    require(len(regions) == 17, "unexpected descriptor count")
+    require(len(regions) == 18, "unexpected descriptor count")
     require(regions["Display Reserved"] == (0x90001000, 0x13ff000), "splash reservation")
     require(regions["ABOOT Tags/DTB"] == (0x43400000, 0x200000), "LK FDT location")
     require(regions["APCS_GIC2"] == (0xb000000, 0x3000), "GICv2 mapping")
+    require(regions["Payload Mailbox"] == (0xA70FF000, 0x1000), "payload mailbox mapping")
     fd = config["uefi_fd"]
     require(regions["UEFI FD"] == (fd["base"], fd["size"]), "FD location")
     for k, v in config["boot_image"].items():

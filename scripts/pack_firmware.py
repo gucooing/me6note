@@ -7,6 +7,8 @@ import struct
 import subprocess
 import sys
 import tomllib
+import tempfile
+import shutil
 
 from check_board import ROOT, BOARD, boot_dtb, check_android, require
 from stage_firmware import BASE, SRC, check_layout
@@ -65,6 +67,23 @@ def pack(raw, code, data, hardware):
     check_layout()
     validate_fd(data)
     actual = boot_dtb(raw)
+    # This RAM-only first-light image has no Android ramdisk. Remove the stale
+    # Linux initrd range from the stock DTB so UniXNURamDiskDxe returns cleanly.
+    # The vendor DTB has an Android-version quirk that makes fdtput reject the
+    # tree, so round-trip through dtc's DTS text form instead.
+    dtc = shutil.which("dtc") or str(ROOT / ".local/tools/ucrt64/bin/dtc.exe")
+    with tempfile.TemporaryDirectory(dir=ROOT / "out") as tmp:
+        source = Path(tmp) / "handoff.dtb"
+        text = Path(tmp) / "handoff.dts"
+        clean = Path(tmp) / "handoff-clean.dts"
+        output = Path(tmp) / "handoff-clean.dtb"
+        source.write_bytes(actual)
+        subprocess.run([dtc, "-q", "-I", "dtb", "-O", "dts", "-o", text, source], check=True)
+        clean.write_text("\n".join(line for line in text.read_text(encoding="utf8").splitlines()
+                                      if "linux,initrd-start" not in line and "linux,initrd-end" not in line) + "\n",
+                         encoding="utf8")
+        subprocess.run([dtc, "-q", "-I", "dts", "-O", "dtb", "-o", output, clean], check=True)
+        actual = output.read_bytes()
     check_android(fdt.read_fdt(hardware), fdt.read_fdt(actual), fdt, live=False)
     image = BOARD["bootimg"]["image"]
     page = image["pagesize"]
