@@ -3,6 +3,7 @@ import argparse
 import hashlib
 from pathlib import Path
 import plistlib
+import secrets
 import shutil
 import struct
 import subprocess
@@ -12,13 +13,54 @@ import uuid
 import zipfile
 import zlib
 
-from root_volumes import check_system_volumes, require
+from root_volumes import check_system_blob, check_system_volumes, require, volume_blob
 from disk_maps import check_disk_properties
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = tomllib.loads((ROOT / "board.toml").read_text(encoding="utf8"))
 PROFILE = ROOT / "os-profiles" / BOARD["board"]["os_profile"] / "profile.toml"
 OS = tomllib.loads(PROFILE.read_text(encoding="utf8"))
+
+# The stock DT supplies the shape of these fields. Board ID, security domain
+# and long OS version come from the selected BuildIdentity instead.
+D20AP_CHOSEN = {
+    "crypto-hash-method": b"sha2-384\0",
+    "boot-type": b"local".ljust(12, b"\0"),
+    "mix-n-match-prevention-status": bytes(4),
+    "certificate-production-status": bytes(4),
+    "certificate-security-mode": bytes(4),
+    "effective-production-status-ap": bytes(4),
+    "effective-security-mode-ap": bytes(4),
+    "secure-boot": bytes(4),
+    "system-trusted": bytes(4),
+}
+
+
+def check_image4(adt, *, stock=None, identity=None):
+    path = "/device-tree/chosen"
+    chosen = adt[path]
+    require(chosen.get("osenvironment") == b"main\0", "unexpected OS environment")
+    for key, expected in D20AP_CHOSEN.items():
+        require(chosen.get(key) == expected, f"unexpected or missing D20AP /chosen/{key}")
+        if stock is not None:
+            require(stock[path].get(key) == expected, f"D20AP DeviceTree differs at /chosen/{key}")
+    for key, field, default in (("board-id", "ApBoardID", OS["ipsw"]["board_id"]),
+                                ("chip-id", "ApChipID", OS["ipsw"]["chip_id"]),
+                                ("security-domain", "ApSecurityDomain", 1)):
+        value = default if identity is None else int(identity[field], 0)
+        require(chosen.get(key) == struct.pack("<I", value), f"D20AP restore identity mismatch: {key}")
+    version = "20.8.392.0.0,0" if identity is None else identity["Ap,OSLongVersion"]
+    require(chosen.get("love") == version.encode("ascii") + b"\0", "D20AP Ap,OSLongVersion mismatch")
+    nonce = chosen.get("boot-nonce", b"")
+    require(len(nonce) == 8 and any(nonce), "invalid DarwinBoot boot-nonce")
+    if stock is not None:
+        require(len(stock[path]["boot-nonce"]) == len(nonce), "unexpected D20AP boot-nonce width")
+    props = adt.get(path + "/manifest-properties", {})
+    require(props.get("BNCH") == hashlib.sha384(nonce).digest(), "missing or incorrect local BNCH")
+    manifest = chosen.get("m1721-boot-manifest")
+    if manifest is not None or "boot-manifest-hash" in chosen:
+        require(manifest and chosen.get("boot-manifest-hash") == hashlib.sha384(manifest).digest(),
+                "incorrect local boot manifest digest")
 
 
 def decode_adt(data):
@@ -51,10 +93,25 @@ def decode_adt(data):
 
 
 def darwin_adt(data, fdt, disks=None):
-    """Publish FDT interrupt handles under the key Darwin 22 indexes in AddPHandle."""
+    """Complete the Darwin 22 interrupt handles and the local boot handoff."""
     nodes = decode_adt(data)
+    path = "/device-tree/chosen"
+    if path in nodes:
+        chosen = nodes[path]
+        props = nodes.get(path + "/manifest-properties")
+        require(props is not None, "missing UniXNU manifest-properties node")
+        # Independent of the kernel's random-seed. This identifies one local
+        # RAM image and makes no assertion of Apple personalization.
+        if "boot-nonce" not in chosen and "BNCH" not in props:
+            chosen["boot-nonce"] = secrets.token_bytes(8)
+            props["BNCH"] = hashlib.sha384(chosen["boot-nonce"]).digest()
+        check_image4(nodes)
     if disks:
-        nodes["/device-tree/chosen"].update(disks)
+        nodes[path].update(disks)
+    return encode_adt(nodes, fdt)
+
+
+def encode_adt(nodes, fdt):
     children = {path: [] for path in nodes}
     for path, props in nodes.items():
         parent = path.rsplit("/", 1)[0]
@@ -120,11 +177,13 @@ def check_handoff(hw, adt, fdt):
     top = "/device-tree"
     require(adt[top]["model"] == b"iPhone10,1\0", "unexpected Apple model")
     require(adt[top]["compatible"].startswith(b"D20AP\0"), "wrong device class")
+    require(adt[top + "/product"].get("ephemeral-data-mode") == bytes(4), "wrong D20AP data mode")
     chosen = adt[top + "/chosen"]
+    check_image4(adt)
     check_root_match(chosen)
-    check_disk_properties(chosen, OS["verification"])
-    require(chosen.get("unique-chip-id") == struct.pack("<Q", 1) and
-            chosen.get("chip-id") == struct.pack("<I", OS["ipsw"]["chip_id"]),
+    if check_disk_properties(chosen, OS["verification"]) or "system-volume-auth-blob" in chosen:
+        check_system_blob(chosen.get("system-volume-auth-blob", b""), OS["verification"])
+    require(chosen.get("unique-chip-id") == struct.pack("<Q", 1),
             "expected the test identity for IOKit platform UUID generation")
     base, size = fdt.registers(node(hw, "memory@40000000"))[0]
     require((base, size) == (0x40000000, 3 << 30), "not the 3 GiB m1721")
@@ -138,6 +197,11 @@ def check_handoff(hw, adt, fdt):
     previous = base
     slots = reservations(hw, fdt)
     require(len(slots) == 7, "fixed reservation count changed")
+    if "m1721-ramoops-console" in chosen:
+        log = chosen["m1721-ramoops-console"]
+        require("m1721-os-map" in chosen and (0x9ff00000, 0x100000) in slots
+                and len(log) == 12 and struct.unpack_from("<II", log) == (0x9ff77000, 0x80000),
+                "unexpected ramoops console allocation")
     for address, length in slots:
         require(previous <= address < address + length <= base + size, "invalid reserved range")
         previous = address + length
@@ -236,6 +300,32 @@ def boot_dtb(raw):
     return tail
 
 
+def restore_identity(archive):
+    spec = OS["ipsw"]
+    raw = archive.read("BuildManifest.plist")
+    require(hashlib.sha256(raw).hexdigest() == OS["verification"]["manifest_sha256"], "manifest digest")
+    manifest = plistlib.loads(raw)
+    require(spec["product"] in manifest["SupportedProductTypes"] and
+            manifest["ProductVersion"] == spec["version"] and
+            manifest["ProductBuildVersion"] == spec["build"], "unexpected build")
+    identities = [i for i in manifest["BuildIdentities"]
+                  if i["Info"]["DeviceClass"] == spec["device_class"]
+                  and int(i["ApBoardID"], 0) == spec["board_id"]
+                  and int(i["ApChipID"], 0) == spec["chip_id"]]
+    modes = {i["Info"]["RestoreBehavior"]: i for i in identities}
+    require(len(identities) == 2 and set(modes) == {"Erase", "Update"}, "unexpected D20AP identities")
+    for key in ("OS", "SystemVolume", "Ap,SystemVolumeCanonicalMetadata",
+                "Cryptex1,SystemOS", "Cryptex1,SystemVolume"):
+        erase = modes["Erase"]["Manifest"][key]
+        update = modes["Update"]["Manifest"][key]
+        require(erase["Info"]["Path"] == update["Info"]["Path"] and erase["Digest"] == update["Digest"],
+                f"D20AP restore and update disagree on {key}")
+        if key in ("SystemVolume", "Ap,SystemVolumeCanonicalMetadata", "Cryptex1,SystemVolume"):
+            require(all(item["Info"].get("Personalize") is True for item in (erase, update)),
+                    f"unexpected personalization policy for {key}")
+    return modes["Erase"]
+
+
 def check_ipsw(path, adt, compare_apple, prepare_volumes=False):
     spec, verify = OS["ipsw"], OS["verification"]
     require(path.stat().st_size == verify["ipsw_bytes"], "wrong IPSW length")
@@ -243,19 +333,10 @@ def check_ipsw(path, adt, compare_apple, prepare_volumes=False):
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     require(digest == verify["ipsw_sha256"], "IPSW checksum mismatch")
     with zipfile.ZipFile(path) as archive:
-        raw = archive.read("BuildManifest.plist")
-        require(hashlib.sha256(raw).hexdigest() == verify["manifest_sha256"], "manifest digest")
-        manifest = plistlib.loads(raw)
-        require(spec["product"] in manifest["SupportedProductTypes"] and
-                manifest["ProductVersion"] == spec["version"] and
-                manifest["ProductBuildVersion"] == spec["build"], "unexpected build")
-        identities = [i for i in manifest["BuildIdentities"]
-                      if i["Info"]["DeviceClass"] == spec["device_class"]
-                      and i["Info"]["RestoreBehavior"] == "Erase"
-                      and int(i["ApBoardID"], 0) == spec["board_id"]
-                      and int(i["ApChipID"], 0) == spec["chip_id"]]
-        require(len(identities) == 1, "expected one D20AP restore identity")
-        files = {k: identities[0]["Manifest"][k]["Info"]["Path"] for k in spec["fetch"]}
+        identity = restore_identity(archive)
+        check_image4(adt, identity=identity)
+        volume_blob(archive, identity, verify)
+        files = {k: identity["Manifest"][k]["Info"]["Path"] for k in spec["fetch"]}
         for name in files.values():
             require(archive.getinfo(name).file_size > 0, name)
         if compare_apple:
@@ -269,7 +350,8 @@ def check_ipsw(path, adt, compare_apple, prepare_volumes=False):
                     for field in properties:
                         a, b = adt[key][field], stock[key][field]
                         require(a.startswith(b) if field == "compatible" else a == b, key + "/" + field)
-            print("OK  D20AP model, product and button properties match Apple DT")
+            check_image4(adt, stock=stock)
+            print("OK  D20AP model, product, buttons and Image4 properties match DeviceTree and BuildIdentity")
             output = ROOT / ".local/volumes" / spec["build"] if prepare_volumes else None
             check_system_volumes(archive, files, OS, output)
     print("OK  verified iPhone10,1 16.7.16 (20H392) IPSW and manifest")

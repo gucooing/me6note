@@ -12,6 +12,33 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def volume_blob(archive, identity, verification, *, cryptex=False):
+    """Read one 20H392 root hash, checking its disk, IM4P type and digest."""
+    manifest = identity["Manifest"]
+    tag = "Cryptex1," if cryptex else ""
+    item = manifest[tag + "SystemVolume"]
+    path = item["Info"]["Path"]
+    disk = "Cryptex1,SystemOS" if cryptex else "OS"
+    require(path == "Firmware/" + manifest[disk]["Info"]["Path"] + ".root_hash",
+            f"SystemVolume does not belong to the {disk} disk")
+    # Fixed DER envelope of this pinned build. Exclude the IM4P wrapper.
+    kind = b"cssy" if cryptex else b"isys"
+    prefix = b"\x30\x81\xe2\x16\x04IM4P\x16\x04" + kind + b"\x16\x010\x04\x81\xd0"
+    require(archive.getinfo(path).file_size == len(prefix) + 208, "wrong SystemVolume size")
+    data = archive.read(path)
+    require(data.startswith(prefix) and hashlib.sha384(data).digest() == item["Digest"],
+            "SystemVolume IM4P mismatch")
+    blob = data[len(prefix):]
+    check_system_blob(blob, verification, cryptex=cryptex)
+    return blob
+
+
+def check_system_blob(blob, verification, *, cryptex=False):
+    key = "cryptex_volume_sha256" if cryptex else "system_volume_sha256"
+    require(len(blob) == 208 and hashlib.sha256(blob).hexdigest() == verification[key],
+            f"wrong 20H392 volume payload for {key}")
+
+
 def apfs_size(header, extent):
     require(len(header) >= 48 and header[32:36] == b"NXSB", "missing APFS container header")
     block, count = struct.unpack_from("<IQ", header, 36)
@@ -87,7 +114,7 @@ class OsDisk:
         raise ValueError("missing APFS metadata block")
 
 
-def system_uuid(read_block, extent):
+def volume_superblock(read_block, extent):
     """Follow the 20H392 container's single-leaf object map to the live volume."""
     nx = read_block(0)
     apfs_size(nx, extent)
@@ -108,8 +135,14 @@ def system_uuid(read_block, extent):
     require(entry == oid and 0 < version <= xid and state == 0 and size == 4096,
             "invalid APFS volume mapping")
     volume = read_block(location)
-    require(volume[32:36] == b"APSB" and struct.unpack_from("<QQ", volume, 8) == (oid, version)
-            and struct.unpack_from("<H", volume, 964)[0] == 1, "not the APFS System volume")
+    require(volume[32:36] == b"APSB" and struct.unpack_from("<QQ", volume, 8) == (oid, version),
+            "invalid APFS volume")
+    return volume
+
+
+def system_uuid(read_block, extent):
+    volume = volume_superblock(read_block, extent)
+    require(struct.unpack_from("<H", volume, 964)[0] == 1, "not the APFS System volume")
     return str(uuid.UUID(bytes=volume[240:256])).upper()
 
 

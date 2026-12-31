@@ -31,6 +31,9 @@ root_match_volume_uuid = "CA538815-24C1-4EB7-9295-4D7B0F5BB9EE"
 ipsw_bytes = 6035280776
 ipsw_sha256 = "601cb23e740dacf8b61271fe02ffd5b3c146b518abb5a6e6b286e5f0475fe43b"
 manifest_sha256 = "d8e9ad51b7f404f9a7f90ed10b8d08e31c5db958b646b853c22a34cd9eb0e6e1"
+# SystemVolume (isys) payload for the OS disk, not the Cryptex1 SystemOS disk.
+system_volume_sha256 = "2a4386ecfcbc9c95abfd6bba93229c441e168d6c554d725148b3ca724dc7c0b0"
+cryptex_volume_sha256 = "a188b34d67b13db8ddca1c84c55403759c4cdbb91fbd926d0f1b950a719f28f8"
 
 # Full disks and the SHA-256 of their ordered 128 KiB block digests.
 [verification.OS]
@@ -39,9 +42,15 @@ sha256 = "a0b777b7b494ac26ebf65e2afd1a05bf44d8cd3bc5932ae6a8ece9411fd19d62"
 table_sha256 = "bc572fe4a324d47a78463edc48efd4836d0cc0b6498367a42c0763685784bcb9"
 
 [verification.SystemOS]
+volume_uuid = "50A2C063-4499-4960-A8ED-EEB276A2B550"
 sectors = 5357568
 sha256 = "c30e091cd3aabfe0e045513b7270150373a9e0289a508dabb39ee64d6f7435a6"
 table_sha256 = "34e1a7c19dc8b1ab00132976552a843ff53f80c706a05d6e08753ddba9bdb5c0"
+
+# Uncompressed Mach-O files on the verified D20AP OS volume.
+[verification.boot_files]
+"/sbin/launchd" = "12370e5ee35bf28ae479b6c4b4455f4f4693ab803e37c5eb3032537c18cac61c"
+"/usr/lib/dyld" = "5806834564fe6462ae981d0915d612b1eb2f6f168822b5d278bee56254933757"
 
 [adt.root.string]
 model = "iPhone10,1"
@@ -52,8 +61,25 @@ compatible = ["D20AP", "iPhone10,1", "AppleARM"]
 
 [adt.chosen.string]
 osenvironment = "main"
+crypto-hash-method = "sha2-384"
+love = "20.8.392.0.0,0"
+
+[adt.chosen.bytes]
+# D20AP declares the local boot type in a fixed 12-byte field.
+boot-type = "6c6f63616c00000000000000"
 
 [adt.chosen.u32]
+# Restore identity, including the Darwin security domain.
+board-id = 0x02
+security-domain = 1
+# Unpersonalized D20AP DeviceTree state. This boot has no iBoot ticket.
+mix-n-match-prevention-status = 0
+certificate-production-status = 0
+certificate-security-mode = 0
+effective-production-status-ap = 0
+effective-security-mode-ap = 0
+secure-boot = 0
+system-trusted = 0
 # D20AP ships a zero placeholder. Request the product's 2x scale at handoff.
 display-scale = 2
 
@@ -65,6 +91,7 @@ artwork-display-gamut = "P3"
 compatible-device-fallback = "iPhone9,1"
 
 [adt.product.u32]
+ephemeral-data-mode = 0
 artwork-device-subtype = 569
 artwork-scale-factor = 2
 

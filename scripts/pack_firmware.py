@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import lzma
 from pathlib import Path
+import plistlib
 import re
 import struct
 import subprocess
@@ -11,7 +12,8 @@ import sys
 import tempfile
 import uuid
 
-from check_board import ROOT, BOARD, boot_dtb, check_android, check_handoff, decode_adt, require
+from check_board import (ROOT, BOARD, OS, boot_dtb, check_android, check_handoff, check_image4,
+                         decode_adt, encode_adt, require)
 from stage_firmware import BASE, SRC, check_layout, check_modules
 from handoff import KEY as LINUX_KEY
 
@@ -356,6 +358,42 @@ def android_id(kernel, ramdisk):
     return digest.digest()
 
 
+def local_boot_manifest(fd, kernel):
+    """Identity of the local DarwinBoot payload set, independent of the nonce and file extents.
+
+    This is an unsigned development manifest. Nothing here attests to Apple
+    personalization, and the board must keep its untrusted boot state.
+    """
+    spec = OS["verification"]
+    return plistlib.dumps({
+        "format": "m1721-darwinboot-v1",
+        "build": OS["ipsw"]["build"],
+        "sha256": {
+            "UEFI": hashlib.sha256(fd).digest(),
+            "KERNEL": hashlib.sha256(kernel).digest(),
+            "BuildManifest.plist": bytes.fromhex(spec["manifest_sha256"]),
+            "SystemVolume": bytes.fromhex(spec["system_volume_sha256"]),
+            "OS": bytes.fromhex(spec["OS"]["sha256"]),
+            "SystemOS": bytes.fromhex(spec["SystemOS"]["sha256"]),
+        },
+    }, fmt=plistlib.FMT_BINARY, sort_keys=True)
+
+
+def bind_boot_manifest(adt, fdt, fd, kernel):
+    nodes = decode_adt(adt)
+    check_image4(nodes)
+    chosen = nodes["/device-tree/chosen"]
+    manifest = local_boot_manifest(fd, kernel)
+    if "m1721-boot-manifest" in chosen:
+        require(chosen["m1721-boot-manifest"] == manifest, "local manifest describes a different payload")
+        return adt
+    chosen["m1721-boot-manifest"] = manifest
+    chosen["boot-manifest-hash"] = hashlib.sha384(manifest).digest()
+    data = encode_adt(nodes, fdt)
+    require(decode_adt(data) == nodes, "local manifest ADT round trip failed")
+    return data
+
+
 def build(fd, raw, adt, native=None):
     sys.path.insert(0, str(BASE / "scripts"))
     from unixnu import devicetree as fdt, bootimg
@@ -370,6 +408,8 @@ def build(fd, raw, adt, native=None):
     require(not second and 0 < rdsize <= 0x200000 and not raw[rdstart+rdsize:].strip(b"\0"),
             "unexpected extra component or ramdisk")
     require(raw[576:596] == android_id(original, ramdisk), "stock v0 component ID")
+    if native is not None and "m1721-os-map" in decode_adt(adt)["/device-tree/chosen"]:
+        adt = bind_boot_manifest(adt, fdt, fd, native)
     check_handoff(hw, decode_adt(adt), fdt)
     if native is None:
         linux = gzip.decompress(original[:-len(dtb)])

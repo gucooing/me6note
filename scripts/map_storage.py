@@ -2,11 +2,16 @@
 import argparse
 import hashlib
 from pathlib import Path
+import secrets
+import struct
 import subprocess
 import sys
+import zipfile
 
-from check_board import BOARD, OS, ROOT, check_android, check_handoff, darwin_adt, decode_adt, require
+from check_board import (BOARD, OS, ROOT, check_android, check_handoff, darwin_adt, decode_adt,
+                         require, restore_identity)
 from disk_maps import DISKS, PART_START, PART_SECTORS, check_disk_properties, disk_properties, parse_fiemap
+from apfs_seal import check_images
 
 BUILD = OS["ipsw"]["build"]
 DEST = f"/data/local/tmp/m1721-ios-{BUILD}"
@@ -44,6 +49,20 @@ def devices(live):
 def verify_file(serial, path, expected):
     result = adb(serial, "shell", f"sha256sum {path}", timeout=480)
     require(result.split()[:1] == [expected], f"device hash mismatch for {Path(path).name}")
+
+
+def ramoops_console(serial):
+    """Only expose the console subrange when the running Android layout matches."""
+    keys = "mem_address mem_size record_size console_size ftrace_size pmsg_size ecc mem_type"
+    text = adb(serial, "shell", f"su -c 'cd /sys/module/ramoops/parameters && cat {keys}'")
+    values = tuple(int(v, 0) for v in text.split())
+    require(values == (0x9ff00000, 0x100000, 4096, 0x80000, 4096, 32768, 0, 0),
+            "unsupported Android ramoops geometry")
+    base, size, record, console, trace, pmsg, _, _ = values
+    start = base + (size - console - trace - pmsg) // record * record
+    tag = secrets.randbits(32)
+    print(f"RAM console  0x{start:x}, {console} bytes, log tag {tag:08x}")
+    return struct.pack("<3I", start, console, tag)
 
 
 def stage(serial):
@@ -91,8 +110,12 @@ def device_map(serial, full):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--ipsw", type=Path, default=ROOT / ".local/ipsw" / OS["ipsw"]["url"].split("/")[-1],
+                     help="20H392 restore archive containing the OS volume root hash")
     cli.add_argument("--stage", action="store_true", help="copy both images to a new Android directory first")
     cli.add_argument("--full", action="store_true", help="compare every byte, including slow device reads")
+    cli.add_argument("--ramoops", action="store_true",
+                     help="mirror the console to reserved RAM and request PSCI reset after MACH Reboot")
     args = cli.parse_args()
     sys.path.insert(0, str(ROOT / ".local/ref/UniXNU/scripts"))
     from unixnu import devicetree as fdt
@@ -103,6 +126,8 @@ def main():
     live = (ROOT / ".local/capture/live.dtb").read_bytes()
     check_android(hardware, fdt.read_fdt(live), fdt, live=True)
     raw = fdt.generate(dtb, merge(OS, BOARD), unique_chip_id="00000001")
+    with zipfile.ZipFile(args.ipsw) as archive:
+        blob, _ = check_images(archive, restore_identity(archive), FOLDER)
     serial = devices(live)
     if args.stage:
         stage(serial)
@@ -111,6 +136,9 @@ def main():
             verify_file(serial, f"{DEST}/{name}.raw", SPECS[name]["sha256"])
     maps = device_map(serial, args.full or args.stage)
     props = disk_properties(maps, SPECS, FOLDER)
+    props["system-volume-auth-blob"] = blob
+    if args.ramoops:
+        props["m1721-ramoops-console"] = ramoops_console(serial)
     data = darwin_adt(raw, fdt, props)
     tree = decode_adt(data)
     check_handoff(hardware, tree, fdt)
