@@ -5,6 +5,8 @@ arch = "arm64"
 darwin = "22.6.0"
 xnu_version = "8796.141.3"
 xnu_revision = "1b191cb58250d0705d8a51287127505aa4bc0789"
+driverkit_tag = "xnu-8796.101.5"
+trustcache_tag = "xnu-8796.101.5"
 
 [ipsw]
 url = "https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77002/0281BFC6-38ED-485A-A8BE-8871861174B1/iPhone_4.7_P3_16.7.16_20H392_Restore.ipsw"

@@ -1,5 +1,6 @@
 # Captures can contain device IDs, boot parameters and proprietary binaries.
 /.local/
+/.cache/
 /out/
 /build/
 /local.toml
