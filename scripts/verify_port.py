@@ -54,6 +54,8 @@ def check_vendored_kernel():
     executable = {line.split("\t", 1)[1] for line in entries.splitlines() if line.startswith("100755 ")}
     missing = sorted(set(scripts) - executable)
     require(not missing, f"XNU build tools missing Git execute bits: {missing}")
+    require((KERNEL / "bsd/kern/source_pthread_bootstrap.c").is_file(),
+            "missing pthread registration source")
     flag = "-enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang"
     require(flag not in (KERNEL / "makedefs/MakeInc.def").read_text(encoding="utf8"),
             "vendored XNU still contains the removed clang flag")
@@ -80,7 +82,7 @@ def main():
             fetch(*source)
         run("git", "-C", BASE, "submodule", "update", "--init", "--depth", "1", "--",
             "drivers/ArmDTPlatform",
-            "drivers/SoftwareAES", "drivers/GopFramebuffer", "kits/XnuPrelink")
+            "drivers/GopFramebuffer", "kits/XnuPrelink")
     for repo, _, commit in sources:
         require((repo / ".git").exists(), f"missing {repo}, use --fetch")
         rev = run("git", "-C", repo, "rev-parse", "HEAD", capture=True).strip()

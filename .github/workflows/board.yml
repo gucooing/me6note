@@ -27,4 +27,7 @@ jobs:
       - name: Check board, ADT, ArmCpu selection and vendored XNU source
         run: python scripts/verify_port.py --fetch
       - name: Cross-compile and emulate pre-Linux tests with synthetic data
-        run: python scripts/emulate_handoff.py
+        run: |
+          python scripts/emulate_handoff.py
+          python scripts/pack_firmware.py
+          python scripts/build_kernel.py --check-only

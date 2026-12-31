@@ -482,6 +482,10 @@ LEXT(start_first_cpu)
 	adrp	x25, EXT(bootstrap_pagetables)@page	// Get the start of the page tables
 	ldr		x26, [x20, BA_BOOT_FLAGS]			// Get the kernel boot flags
 
+#if defined(BCM2837) && defined(XNU_NATIVE_ARCH_TIMER) && XNU_NATIVE_ARCH_TIMER
+#include <arm64/m1721_entry.s>
+#endif
+
 	// Clear the registers that will be used to store the userspace thread pointer and CPU number.
 	// We may not actually be booting from ordinal CPU 0, so this register will be updated
 	// in ml_parse_cpu_topology(), which happens later in bootstrap.

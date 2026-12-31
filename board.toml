@@ -12,12 +12,21 @@ os_profile = "ios-16.7.16-20H392"
 page_size = 4096
 
 [components]
-include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot", "GopFramebuffer"]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "GopFramebuffer"]
 
 [kernel]
 defconfig = "m1721_defconfig"
 config_fragments = ["arch:configs/common.config", "soc:configs/msm8953.config"]
 patch_series = []  # Disable the UniXNU profile default. XNU is already in-tree.
+# Native only. The generic SoftwareAES bindings contain absolute addresses
+# from a different kernelcache, and the mock filesystem is not selected.
+archives = [
+    "build-corecrypto-14.py",
+    "build-corecrypto-14.py --namespace",
+    "component:ArmDTPlatform",
+    "component:ArmCpu",
+    "build-libpthread-kernel.py",
+]
 
 [device_tree]
 source = "device:dts/m1721.dts"

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/MemoryMapLib.h>
 
-// Linux, its DTB and its initrd stay out of the DXE and Darwin allocators.
+// The two adjacent ranges at 0x40480000 and 0x40880000 are either FAT + Linux
+// or a single, larger native FAT. Neither is available to DXE or Darwin.
 STATIC EFI_MEMORY_REGION_DESCRIPTOR mMap[] = {
   {"Boot shim",        0x40080000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK},
   {"Payload FAT",      0x40480000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},

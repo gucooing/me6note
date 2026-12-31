@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// One noninteractive boot target. The Android initrd belongs to Linux.
-// Expose only the private FAT16 span in the boot prefix, never scan eMMC.
+// Expose only the RAM FAT16 volume selected by the boot shim. Never scan eMMC.
 #include <Uefi.h>
 #include <Guid/EventGroup.h>
 #include <Library/BaseLib.h>
@@ -112,22 +111,27 @@ M1721Boot (EFI_BDS_ARCH_PROTOCOL *This)
   UINT32 Stage;
   UINTN Size, Key, Stride, Attempt;
   UINT32 Version;
+  BOOLEAN Native;
+  CONST VOID *Marker;
   STATIC EFI_MEMORY_DESCRIPTOR Map[2048];
 
   // A bare FD or a different LK layout must never jump to a guessed address.
-  if ((CompareMem ((VOID *)(UINTN)(M1721_RETURN - 8), "M6RETURN", 8) != 0) ||
-      (*(volatile UINT32 *)(UINTN)(M1721_LINUX + 56) != 0x644D5241U) ||
+  Marker = (CONST VOID *)(UINTN)(M1721_RETURN - 8);
+  Native = CompareMem (Marker, "M6NATIVE", 8) == 0;
+  if ((!Native && ((CompareMem (Marker, "M6RETURN", 8) != 0) ||
+                   (*(volatile UINT32 *)(UINTN)(M1721_LINUX + 56) != 0x644D5241U))) ||
       (*(volatile UINT32 *)(UINTN)M1721_FDT != 0xEDFE0DD0U)) {
     DEBUG ((DEBUG_ERROR, "m1721: incompatible Android handoff\n"));
     CpuDeadLoop ();
   }
+  mMedia.LastBlock = (Native ? M1721_NATIVE_SIZE : M1721_DISK_SIZE) / SECTOR - 1;
 
   EfiEventGroupSignal (&gEfiEndOfDxeEventGroupGuid);
   EfiSignalEventReadyToBoot ();
   Status = StartPayload (&Stage);
   DEBUG ((DEBUG_ERROR, "m1721: stage %u returned %r\n", Stage, Status));
-  // Preserve the refusal stage and EFI status for Android. Do not retry a
-  // failed payload, invoke a boot menu, or write a persistent boot option.
+  // The diagnostic shim returns this to Android. The native shim displays
+  // the failed stage and stops, since the larger volume replaces Linux.
   Stage = (Stage << 24) | ((UINT32)Status & 0xFFFFFF);
   for (Attempt = 0; Attempt < 3; Attempt++) {
     Size = sizeof (Map);

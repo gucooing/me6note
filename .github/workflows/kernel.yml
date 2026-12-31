@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/kernel.yml
       - scripts/build_kernel.py
+      - scripts/pack_firmware.py
       - scripts/verify_port.py
       - board.toml
       - drivers/ArmCpu/**
@@ -20,7 +21,9 @@ permissions:
 jobs:
   xnu:
     if: github.event.repository.visibility == 'public'
-    runs-on: macos-26
+    # Cross-compile for ARM64 on the standard x64 runner. This keeps Xcode
+    # 26.6 while avoiding the macOS arm64 runner capacity queue.
+    runs-on: macos-26-intel
     timeout-minutes: 30
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"

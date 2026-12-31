@@ -9,7 +9,7 @@ summary = "魅蓝 Note 6，3 GiB / 32 GB。目标为 iPhone10,1 的 iOS 16.7.16�
 [[area]]
 id = "configuration"
 status = "implemented"
-components = ["SoftwareAES"]
+components = []
 paths = ["board.toml", "feeds.toml", "os-profiles/**", "configs/**", "scripts/check_board.py", ".github/workflows/**", ".gitattributes"]
 inputs = ["D20AP，20H392，XNU 8796.141.3。"]
 configuration = ["ARM64，4 KiB 内核页。"]

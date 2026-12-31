@@ -65,7 +65,13 @@ def main():
     print("Kernel archives:", ", ".join(plan))
     print("Native kernel:", native)
     if not args.check_only:
+        # newvers.pl otherwise records only the generic ios-obj directory.
+        os.environ["KERNEL_BUILD_OBJROOT"] = f"m1721/xnu-{OS['os']['xnu_version']}/{revision[:12]}"
         cli.cmd_build(ctx)
+        from pack_firmware import validate_kernel
+        output = ctx.work / "kernel/kernel.macho"
+        entry = validate_kernel(output.read_bytes())
+        print(f"Validated native ARM64 kernel: {output.stat().st_size} bytes, entry {entry:#x}")
 
 
 if __name__ == "__main__":

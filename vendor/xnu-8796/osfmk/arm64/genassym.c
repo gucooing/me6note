@@ -298,6 +298,7 @@ main(int     argc,
 	DECLARE("BA_VIRT_BASE", offsetof(struct boot_args, virtBase));
 	DECLARE("BA_PHYS_BASE", offsetof(struct boot_args, physBase));
 	DECLARE("BA_MEM_SIZE", offsetof(struct boot_args, memSize));
+	DECLARE("BA_VIDEO", offsetof(struct boot_args, Video));
 	DECLARE("BA_TOP_OF_KERNEL_DATA", offsetof(struct boot_args, topOfKernelData));
 	DECLARE("BA_BOOT_FLAGS", offsetof(struct boot_args, bootFlags));
 

@@ -1,127 +1,376 @@
-"""Offline packer for an m1721 EFI test volume, without ESP, XNU or a root volume."""
+"""Package a private m1721 RAM boot. No USB or device writes."""
 import argparse
 import gzip
 import hashlib
+import lzma
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
-import tomllib
 import tempfile
-import shutil
+import uuid
 
-from check_board import ROOT, BOARD, boot_dtb, check_android, require
-from stage_firmware import BASE, SRC, check_layout
+from check_board import ROOT, BOARD, boot_dtb, check_android, decode_adt, require
+from stage_firmware import BASE, SRC, check_layout, check_modules
+from handoff import KEY as LINUX_KEY
 
-FD = tomllib.loads((SRC / "m1721.toml").read_text(encoding="utf8"))["uefi_fd"]
-ENTRY = 0x40080000
-FDT = 0x43400000
+OUT = ROOT / "out"
+ENTRY, DISK, LINUX, FDT = 0x40080000, 0x40480000, 0x40880000, 0x43400000
+FD_BASE, FD_SIZE = 0x9c000000, 0x300000
+DISK_SIZE = LINUX - DISK
+NATIVE_SIZE = 46 << 20
+assert DISK + NATIVE_SIZE <= FDT
+RETURN = ENTRY + 0x400
+KEY = b"androidboot.m6uefi="
+BLANK = b"-".join([b"00000000"] * 6)
+VA = 0xfffffff007004000
+PROBE_OFFSET = 4096
+SUCCESS = 0x6d172101
 
 
-def validate_fd(data):
-    require(len(data) == FD["size"], "unexpected FD length")
+def validate_fd(data, *, native=False):
+    require(len(data) == FD_SIZE, "unexpected FD length")
     size, sig, _, hlen = struct.unpack_from("<Q4sIH", data, 32)
     require(sig == b"_FVH" and size == len(data), "unexpected firmware volume")
     require(56 <= hlen < 4096 and hlen % 2 == 0, "bad FV header length")
     require(sum(struct.unpack_from(f"<{hlen // 2}H", data)) & 0xffff == 0, "invalid FV header checksum")
     require(data[:16] != bytes(16), "missing ARM64 entry instruction")
+    # A matching digest alone does not distinguish a menu-only FD. Inspect the
+    # LZMA-guided section that actually contains the dispatched drivers.
+    guid = uuid.UUID("EE4E5898-3914-4259-9D6E-DC7BD79403CF").bytes_le
+    matches = [m.start() for m in re.finditer(re.escape(guid + b"\x18\0\x01\0"), data)
+               if m.start() >= 4 and data[m.start()-1] == 2]
+    require(len(matches) == 1, "missing or ambiguous compressed firmware volume")
+    off = matches[0]
+    end = off - 4 + int.from_bytes(data[off-4:off-1], "little")
+    require(off + 33 < end <= len(data), "bad compressed volume length")
+    stream = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=64 << 20)
+    volume = stream.decompress(data[off+20:end], max_length=16 << 20)
+    require(stream.eof and b"_FVH" in volume, "invalid inner volume")
+    for item in (b"M6RETURN", b"M1721FAT", b"DarwinBoot", b"DiskIoDxe", b"Fat"):
+        require(item in volume, f"FD lacks m1721 RAM boot support: {item!r}")
+    if native:
+        require(b"M6NATIVE" in volume, "FD lacks native XNU volume support")
+    require(b"BdsDxe.pdb" not in volume, "unexpected competing BDS driver")
 
 
-def compile_entry():
-    out = ROOT / "out"
-    out.mkdir(exist_ok=True)
-    obj, binary = out / "entry.o", out / "entry.bin"
-    subprocess.run(["zig", "cc", "-target", "aarch64-freestanding-none",
-                    f"-DFD_BASE={FD['base']:#x}", f"-DFD_SIZE={FD['size']:#x}",
-                    "-c", SRC / "entry.S", "-o", obj], check=True)
+def compile_asm(source, name, *defines):
+    OUT.mkdir(exist_ok=True)
+    obj, binary = OUT / (name + ".o"), OUT / (name + ".bin")
+    subprocess.run(["zig", "cc", "-target", "aarch64-freestanding-none", *defines,
+                    "-c", source, "-o", obj], check=True)
     subprocess.run(["zig", "objcopy", "-O", "binary", "-j", ".text", obj, binary], check=True)
-    code = binary.read_bytes()
-    require(struct.unpack_from("<QQQ", code, 8) == (0x80000, len(code) + FD["size"], 10),
+    return binary.read_bytes()
+
+
+def compile_entry(span=None):
+    if span is None:
+        name, marker = "native-entry", b"M6NATIVE"
+        flag, end = f"-DNATIVE_DISK_SIZE={NATIVE_SIZE:#x}", DISK + NATIVE_SIZE
+    else:
+        require(0 < span <= FDT - LINUX, "Android footprint overlaps the FDT")
+        name, marker = "entry", b"M6RETURN"
+        flag, end = f"-DLINUX_SPAN={span:#x}", LINUX + span
+    code = compile_asm(SRC / "entry.S", name, f"-DFD_BASE={FD_BASE:#x}",
+                       f"-DFD_SIZE={FD_SIZE:#x}", flag)
+    require(struct.unpack_from("<QQQ", code, 8) == (0x80000, end - ENTRY, 10),
             "bad ARM64 header")
-    require(code[56:60] == b"ARM\x64" and len(code) % 16 == 0, "bad shim alignment")
+    require(len(code) == 4096 and code[56:60] == b"ARM\x64" and code[0x3f8:0x400] == marker
+            and (KEY + BLANK in code) == (span is not None), "invalid shim or return address")
     return code
 
 
-def simulate(code, data):
+def probe_macho():
+    # A single ARM64 __TEXT and LC_UNIXTHREAD, using the same entry convention
+    # as XNU. No bootloader API is called once DarwinBoot branches to this code.
+    body = compile_asm(ROOT / "probe/darwin.S", "darwin")
+    size = PROBE_OFFSET + len(body)
+    require(PROBE_OFFSET < size <= 0x4000, "unexpected Mach-O payload size")
+    header = struct.pack("<8I", 0xfeedfacf, 0x100000c, 0, 2, 2, 72 + 288, 1, 0)
+    segment = struct.pack("<II16sQQQQIIII", 0x19, 72, b"__TEXT", VA, 0x4000, 0, size, 5, 5, 0, 0)
+    thread = bytearray(288)
+    struct.pack_into("<4I", thread, 0, 5, 288, 6, 68)
+    struct.pack_into("<Q", thread, 272, VA + PROBE_OFFSET)
+    return (header + segment + thread).ljust(PROBE_OFFSET, b"\0") + body
+
+
+def validate_kernel(data):
+    """Check the native XNU slice against the DarwinBoot ARM64 loader contract."""
+    require(32 <= len(data) <= NATIVE_SIZE, "invalid kernel size")
+    magic, cpu, subtype, kind, count, length = struct.unpack_from("<6I", data)
+    require((magic, cpu, subtype, kind) == (0xfeedfacf, 0x100000c, 0, 2),
+            "expected an ARM64 MH_EXECUTE kernel")
+    pos, end, entry = 32, 32 + length, None
+    require(end <= len(data) and 0 < count <= length // 8, "invalid load commands")
+    segments = []
+    for _ in range(count):
+        require(pos + 8 <= end, "truncated load command")
+        cmd, size = struct.unpack_from("<II", data, pos)
+        require(size >= 8 and size % 8 == 0 and pos + size <= end, "bad load command size")
+        if cmd == 0x19:
+            require(size >= 72 and len(segments) < 64, "invalid LC_SEGMENT_64")
+            name, va, span, off, file_size, _, prot, sections = struct.unpack_from("<16s4Q3I", data, pos+8)
+            require(sections <= (size-72)//80, "truncated section list")
+            if span:
+                require(file_size <= span and off + file_size <= len(data) and va + span < 1 << 64,
+                        "invalid kernel segment")
+                segments.append((va, va+span, va+file_size, prot, name.rstrip(b"\0")))
+        elif cmd == 5:
+            require(entry is None and size == 288 and struct.unpack_from("<II", data, pos+8) == (6, 68),
+                    "expected one ARM64 LC_UNIXTHREAD")
+            entry, = struct.unpack_from("<Q", data, pos+272)
+        pos += size
+    require(pos == end and segments and entry is not None and entry % 4 == 0, "invalid kernel entry")
+    segments.sort()
+    require(all(a[1] <= b[0] for a, b in zip(segments, segments[1:])), "overlapping kernel segments")
+    require(any(a <= entry < backed and prot & 4 for a, _, backed, prot, _ in segments),
+            "entry outside executable file data")
+    base = segments[0][0]
+    require(base % 4096 == 0 and base + (256 << 20) < 1 << 64 and
+            segments[-1][1] - base <= 220 << 20, "kernel cannot fit the Darwin window")
+    require(any(a == VA and name == b"__TEXT" for a, _, _, _, name in segments) and
+            b"Darwin Kernel Version 22.6.0" in data and b"m1721/xnu-8796.141.3/" in data,
+            "expected m1721 Darwin 22.6.0 XNU 8796.141.3")
+    return entry
+
+
+def geometry(size):
+    # FAT16 counts clusters, not sectors. The larger volume needs a 32-bit
+    # sector count and two sectors per cluster to remain below 65525 clusters.
+    require(size in (DISK_SIZE, NATIVE_SIZE), "unsupported volume size")
+    spc = 1 if size == DISK_SIZE else 2
+    sectors = size // 512
+    return spc, sectors if sectors < 65536 else 0, sectors // (spc * 256), sectors if sectors >= 65536 else 0
+
+
+def fat_volume(kernel, adt, size=DISK_SIZE):
+    """FAT16 superfloppy, two mirrored FATs, fixed 8.3 root entries."""
+    spc, sectors, fat_sectors, large = geometry(size)
+    image = bytearray(size)
+    unit, root_entries = spc * 512, 64
+    root = (1 + 2 * fat_sectors) * 512
+    start = root + root_entries * 32
+    struct.pack_into("<3s8sHBHBHHBHHHII", image, 0, b"\xeb\x3c\x90", b"M1721FAT",
+                     512, spc, 1, 2, root_entries, sectors, 0xf8, fat_sectors, 32, 2, 0, large)
+    struct.pack_into("<BBBI11s8s", image, 36, 0x80, 0, 0x29, 0x17211607, b"M1721      ", b"FAT16   ")
+    image[510:512] = b"\x55\xaa"
+    fat = bytearray(fat_sectors * 512)
+    struct.pack_into("<HH", fat, 0, 0xfff8, 0xffff)
+    cluster = 2
+    for n, (name, data) in enumerate(((b"KERNEL     ", kernel), (b"KERNEL  ADT", adt))):
+        count = (len(data) + unit - 1) // unit
+        pos = start + (cluster - 2) * unit
+        require(count and pos + count * unit <= len(image), "empty or oversized FAT payload")
+        struct.pack_into("<11sB14xHI", image, root + 32 * n, name, 1, cluster, len(data))
+        image[pos:pos+len(data)] = data
+        for i in range(cluster, cluster+count):
+            struct.pack_into("<H", fat, i*2, 0xffff if i == cluster+count-1 else i+1)
+        cluster += count
+    image[512:root] = fat * 2
+    return bytes(image)
+
+
+def read_volume(image):
+    expected = geometry(len(image))
+    require(image[3:11] == b"M1721FAT" and image[510:512] == b"\x55\xaa",
+            "invalid volume")
+    sector, spc, first, tables, entries, total, media, length = struct.unpack_from("<HBHBHHBH", image, 11)
+    large, = struct.unpack_from("<I", image, 32)
+    require((sector, first, tables, entries, media) == (512, 1, 2, 64, 0xf8) and
+            (spc, total, length, large) == expected, "FAT geometry")
+    unit = spc * sector
+    root = (first + tables * length) * sector
+    fat = image[sector:(length + 1) * sector]
+    require(fat == image[(length + 1)*sector:root] and fat[:4] == b"\xf8\xff\xff\xff", "FAT copies")
+    start = root + entries * 32
+    files, used = {}, set()
+    for pos in range(root, start, 32):
+        if not image[pos]:
+            break
+        name, flags, cluster, size = struct.unpack_from("<11sB14xHI", image, pos)
+        require(name in (b"KERNEL     ", b"KERNEL  ADT") and name not in files and flags == 1,
+                "unexpected FAT entry")
+        buf = bytearray()
+        while cluster != 0xffff:
+            offset = start + (cluster - 2) * unit
+            require(cluster >= 2 and cluster not in used and offset + unit <= len(image), "FAT chain")
+            used.add(cluster)
+            buf.extend(image[offset:offset+unit])
+            cluster, = struct.unpack_from("<H", fat, 2 * cluster)
+        require(len(buf) - unit < size <= len(buf) and size > 0, "wrong FAT length")
+        files[name] = bytes(buf[:size])
+    require(len(files) == 2, "missing FAT entry")
+    return files
+
+
+def simulate(code, fd, kernel=None, adt=None):
+    """Execute the shim and refusal paths. Never emulate the native kernel."""
     from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_PROT_READ, UC_PROT_EXEC
-    from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC
+    from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
+                                    UC_ARM64_REG_X3, UC_ARM64_REG_PC)
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
-    target = FD["base"]
-    total = len(code) + len(data)
-    require(len(data) == FD["size"] and ENTRY + total < FDT, "unexpected image layout")
-    cpu.mem_map(ENTRY, (total + 4095) & ~4095, UC_PROT_READ | UC_PROT_EXEC)
-    cpu.mem_write(ENTRY, code + data)
-    cpu.mem_map(target, len(data))
+    cpu.mem_map(ENTRY, 4096 + FD_SIZE, UC_PROT_READ | UC_PROT_EXEC)
+    cpu.mem_write(ENTRY, code + fd)
+    cpu.mem_map(FD_BASE, FD_SIZE)
+    cpu.mem_map(0x0b017000, 4096)
+    cpu.mem_map(LINUX, 4096)
+    cpu.mem_map(FDT, 4096)
     cpu.reg_write(UC_ARM64_REG_X0, FDT)
-    # Stop *before* executing any loaded firmware.
-    cpu.emu_start(ENTRY, target, timeout=8000000, count=5000000)
-    require(cpu.reg_read(UC_ARM64_REG_PC) == target, "SEC entry not reached")
-    require(cpu.reg_read(UC_ARM64_REG_X0) == FDT, "FDT address clobbered")
-    require(cpu.mem_read(target, len(data)) == data, "firmware did not relocate intact")
-    print("OK  ARM64 entry reached FD base with x0 preserved and a byte-exact 3 MiB copy")
+    cpu.emu_start(ENTRY, FD_BASE, timeout=8000000, count=5000000)
+    require(cpu.reg_read(UC_ARM64_REG_PC) == FD_BASE and cpu.reg_read(UC_ARM64_REG_X0) == FDT,
+            "SEC entry or x0 mismatch")
+    require(cpu.mem_read(FD_BASE, len(fd)) == fd, "corrupt firmware relocation")
+
+    if kernel is None:
+        require(code[0x3f8:0x400] == b"M6NATIVE", "native shim marker")
+        scanout = 0x90001000
+        cpu.mem_map(scanout, 0x50000)
+        for stage in (1, 4):
+            cpu.reg_write(UC_ARM64_REG_X0, (stage << 24) | 3)
+            cpu.emu_start(RETURN, LINUX, timeout=3000000, count=60000)
+            require(RETURN <= cpu.reg_read(UC_ARM64_REG_PC) < ENTRY + 4096, "native error escaped shim")
+            pixels = bytearray(3240 * 96)
+            for i in range(stage):
+                for row in range(i * 24, i * 24 + 16):
+                    pixels[row*3240:row*3240+288] = b"\xff\x00\xff" * 96
+            require(cpu.mem_read(scanout, len(pixels)) == pixels, "bad native refusal marker")
+        print("OK  native FD relocation and bounded error display")
+        return
+
+    phys = 0xa9004000
+    pc = struct.unpack_from("<Q", kernel, 32 + 72 + 272)[0] - VA + phys
+    cpu.mem_map(phys, 0x8000 + ((len(adt) + 4095) & ~4095))
+    cpu.mem_write(phys, kernel)
+    cpu.mem_write(phys + 0x8000, adt)
+    args = bytearray(0x2e0)
+    top = phys + 0x8000 + ((len(adt) + 0x3fff) & ~0x3fff)
+    struct.pack_into("<HH4x4Q6Q8xQI", args, 0, 2, 2, VA, phys, 0x10000000, top,
+                     0x90600000, 1, 4320, 1080, 1920, 32, VA + 0x8000, len(adt))
+    struct.pack_into("<Q", args, 0x2d8, 0x10000000)
+    for start, arg, status, corrupt in ((pc, phys + 0x4000, SUCCESS, None),
+                                        (pc, phys, 0x6d000002, None),
+                                        (pc, phys + 0x4000, 0x6d000003, 0x2d8),
+                                        (pc, phys + 0x4000, 0x6d000004, 0x60),
+                                        (pc, phys + 0x4000, 0x6d000005, 0x38),
+                                        (RETURN, 0x04000003, 0x04000003, None)):
+        block = bytearray(4096)
+        struct.pack_into(">II", block, 0, 0xd00dfeed, len(block))
+        block[512:512+len(KEY)+len(BLANK)] = KEY + BLANK
+        cpu.mem_write(FDT, bytes(block))
+        case = args.copy()
+        if corrupt is not None:
+            case[corrupt] ^= 1
+        cpu.mem_write(phys+0x4000, bytes(case))
+        cpu.reg_write(UC_ARM64_REG_X0, arg)
+        cpu.emu_start(start, LINUX, timeout=3000000, count=200000)
+        regs = [cpu.reg_read(r) for r in (UC_ARM64_REG_PC, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
+                                          UC_ARM64_REG_X2, UC_ARM64_REG_X3)]
+        require(regs == [LINUX, FDT, 0, 0, 0], "invalid Linux continuation")
+        offset = 512 + len(KEY)
+        fields = bytes(cpu.mem_read(FDT + offset, len(BLANK)))
+        values = [int(part, 16) for part in fields.split(b"-")]
+        require(values[0] == status, f"bad result marker: {fields!r}")
+        if status == SUCCESS:
+            require(values[1:5] == [phys, 0x10000000, len(adt), 0x90600000], "boot_args mismatch")
+        block[offset:offset+len(fields)] = fields
+        require(cpu.mem_read(FDT, len(block)) == block, "FDT overrun")
+    print("OK  FD relocation, Mach-O boot_args, bad pointer and EFI refusal return to Linux")
 
 
-def pack(raw, code, data, hardware):
+def android_id(kernel, ramdisk):
+    digest = hashlib.sha1()
+    for part in (kernel, ramdisk, b""):
+        digest.update(part)
+        digest.update(struct.pack("<I", len(part)))
+    return digest.digest()
+
+
+def build(fd, raw, adt, native=None):
     sys.path.insert(0, str(BASE / "scripts"))
     from unixnu import devicetree as fdt, bootimg
-    check_layout()
-    validate_fd(data)
-    actual = boot_dtb(raw)
-    # This RAM-only first-light image has no Android ramdisk. Remove the stale
-    # Linux initrd range from the stock DTB so UniXNURamDiskDxe returns cleanly.
-    # The vendor DTB has an Android-version quirk that makes fdtput reject the
-    # tree, so round-trip through dtc's DTS text form instead.
-    dtc = shutil.which("dtc") or str(ROOT / ".local/tools/ucrt64/bin/dtc.exe")
-    with tempfile.TemporaryDirectory(dir=ROOT / "out") as tmp:
-        source = Path(tmp) / "handoff.dtb"
-        text = Path(tmp) / "handoff.dts"
-        clean = Path(tmp) / "handoff-clean.dts"
-        output = Path(tmp) / "handoff-clean.dtb"
-        source.write_bytes(actual)
-        subprocess.run([dtc, "-q", "-I", "dtb", "-O", "dts", "-o", text, source], check=True)
-        clean.write_text("\n".join(line for line in text.read_text(encoding="utf8").splitlines()
-                                      if "linux,initrd-start" not in line and "linux,initrd-end" not in line) + "\n",
-                         encoding="utf8")
-        subprocess.run([dtc, "-q", "-I", "dts", "-O", "dtb", "-o", output, clean], check=True)
-        actual = output.read_bytes()
-    check_android(fdt.read_fdt(hardware), fdt.read_fdt(actual), fdt, live=False)
-    image = BOARD["bootimg"]["image"]
-    page = image["pagesize"]
-    payload = code + data
-    kernel = gzip.compress(payload, compresslevel=6, mtime=0) + actual
-    # The v0 mkbootimg id covers each component followed by its LE length.
-    ident = hashlib.sha1(kernel + struct.pack("<III", len(kernel), 0, 0)).digest()
+    validate_fd(fd, native=native is not None)
+    dtb = boot_dtb(raw)
+    hw = fdt.read_fdt((OUT / "m1721.dtb").read_bytes())
+    check_android(hw, fdt.read_fdt(dtb), fdt, live=False)
+    size, _, rdsize, _, second, _, _, page = struct.unpack_from("<8I", raw, 8)
+    rdstart = page + size + (-size % page)
+    ramdisk = raw[rdstart:rdstart+rdsize]
+    original = raw[page:page+size]
+    require(not second and 0 < rdsize <= 0x200000 and not raw[rdstart+rdsize:].strip(b"\0"),
+            "unexpected extra component or ramdisk")
+    require(raw[576:596] == android_id(original, ramdisk), "stock v0 component ID")
+    tree = decode_adt(adt)
+    require(tree["/device-tree/chosen"]["darwinboot-memory-size"] == struct.pack("<Q", 0x10000000),
+            "unexpected ADT memory window")
+    if native is None:
+        linux = gzip.decompress(original[:-len(dtb)])
+        offset, span, flags = struct.unpack_from("<QQQ", linux, 8)
+        require(offset == 0x80000 and flags == 10 and len(linux) <= span, "unexpected Linux header")
+        code, payload, size = compile_entry(span), probe_macho(), DISK_SIZE
+        simulate(code, fd, payload, adt)
+    else:
+        entry = validate_kernel(native)
+        print(f"Native XNU entry {entry:#x}, SHA256 {hashlib.sha256(native).hexdigest()}")
+        code, payload, size = compile_entry(), native, NATIVE_SIZE
+        linux = b""
+        simulate(code, fd)
+    disk = fat_volume(payload, adt, size)
+    require(read_volume(disk) == {b"KERNEL     ": payload, b"KERNEL  ADT": adt}, "FAT payload mismatch")
+    combined = (code + fd).ljust(DISK - ENTRY, b"\0") + disk + linux
+    require(combined[DISK-ENTRY+size:] == linux and len(combined) <= FDT - ENTRY, "payload placement")
+    kernel = gzip.compress(combined, compresslevel=6, mtime=0) + dtb
     header = bytearray(raw[:page])
+    cmd = bytes(header[64:576]).rstrip(b"\0")
+    require(not header[608:].strip(b"\0") and b"\0" not in cmd and KEY not in cmd
+            and LINUX_KEY not in cmd, "unexpected header or existing marker")
+    if native is None:
+        cmd += b" " + KEY + BLANK
+    require(len(cmd) < 512, "command line overflow")
+    header[64:576] = cmd.ljust(512, b"\0")
     struct.pack_into("<I", header, 8, len(kernel))
-    struct.pack_into("<IIII", header, 16, 0, 0, 0, 0)
-    header[576:608] = ident.ljust(32, b"\0")
-    require(not header[608:].strip(b"\0"), "unexpected extra header data")
-    candidate = bytes(header) + kernel + bytes(-len(kernel) % page)
-    require(len(candidate) <= BOARD["m1721"]["boot_bytes"], "image overflow")
-    from tempfile import TemporaryDirectory
-    with TemporaryDirectory(dir=ROOT / "out") as tmp:
-        path, blank = Path(tmp) / "control.img", Path(tmp) / "empty"
-        path.write_bytes(candidate)
-        blank.write_bytes(b"")
-        bootimg.verify(path, payload, actual, blank, image)
-    return candidate
+    header[576:608] = android_id(kernel, ramdisk).ljust(32, b"\0")
+    image = bytes(header) + kernel + bytes(-len(kernel) % page) + ramdisk + bytes(-len(ramdisk) % page)
+    require(len(image) <= len(raw), "image exceeds partition geometry")
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        path, rd = Path(tmp) / "test.img", Path(tmp) / "initrd"
+        path.write_bytes(image)
+        rd.write_bytes(ramdisk)
+        bootimg.verify(path, combined, dtb, rd, BOARD["bootimg"]["image"])
+    return image
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--check-fd", type=Path, help="validate both firmware boot modes without device files")
+    cli.add_argument("--fd", type=Path)
+    cli.add_argument("--sha256", help="expected digest of the selected FD")
+    cli.add_argument("--boot", type=Path)
+    cli.add_argument("--kernel", type=Path, help="m1721 native kernel.macho, replaces the probe and Linux")
+    args = cli.parse_args()
+    check_layout()
+    check_modules()
+    if args.check_fd:
+        require(not (args.fd or args.boot or args.sha256 or args.kernel), "--check-fd takes no boot inputs")
+        validate_fd(args.check_fd.read_bytes(), native=True)
+        print("OK  m1721 diagnostic and native firmware")
+        return
+    adt = (OUT / "m1721-test.adt").read_bytes()
+    if not (args.fd or args.boot or args.sha256 or args.kernel):
+        probe = probe_macho()
+        require(read_volume(fat_volume(probe, adt))[b"KERNEL     "] == probe, "FAT readback")
+        dummy = bytes(range(256)) * (FD_SIZE // 256)
+        simulate(compile_entry(0x29f6000), dummy, probe, adt)
+        simulate(compile_entry(), dummy)
+        return
+    require(args.fd and args.boot and args.sha256, "need --fd, --sha256 and --boot")
+    fd = args.fd.read_bytes()
+    require(hashlib.sha256(fd).hexdigest() == args.sha256.lower(), "unexpected FD checksum")
+    image = build(fd, args.boot.read_bytes(), adt, args.kernel.read_bytes() if args.kernel else None)
+    out = OUT / ("m1721-xnu-ram.img" if args.kernel else "m1721-darwin-ram.img")
+    out.write_bytes(image)
+    print(out, len(image), hashlib.sha256(image).hexdigest())
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--fd", type=Path)
-    cli.add_argument("--sha256", help="expected digest from the selected firmware build")
-    cli.add_argument("--boot", type=Path)
-    args = cli.parse_args()
-    shim = compile_entry()
-    if not (args.fd or args.boot or args.sha256):
-        simulate(shim, bytes(range(256)) * (FD["size"] // 256))
-    else:
-        require(args.fd and args.boot and args.sha256, "need --fd, --sha256 and --boot")
-        fd = args.fd.read_bytes()
-        require(hashlib.sha256(fd).hexdigest() == args.sha256.lower(), "unexpected FD checksum")
-        simulate(shim, fd)
-        result = pack(args.boot.read_bytes(), shim, fd, (ROOT / "out/m1721.dtb").read_bytes())
-        out = ROOT / "out/m1721-uefi-ram.img"
-        out.write_bytes(result)
-        print(out, len(result), hashlib.sha256(result).hexdigest())
+    main()

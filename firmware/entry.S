@@ -6,7 +6,11 @@
     b .Lcopy
     nop
     .quad 0x80000
+#ifdef NATIVE_DISK_SIZE
+    .quad NATIVE_DISK_SIZE + 0x400000
+#else
     .quad LINUX_SPAN + 0x800000
+#endif
     .quad 0xa
     .space 24
     .ascii "ARM\x64"
@@ -16,13 +20,13 @@
     adr x4, .Lstart
     mov x5, #0x40080000
     cmp x4, x5
-    b.ne .Llinux
+    b.ne .Lfallback
     mov x5, #0x43400000
     cmp x0, x5
-    b.ne .Llinux
+    b.ne .Lfallback
     mrs x5, CurrentEL
     cmp x5, #4
-    b.ne .Llinux
+    b.ne .Lfallback
     // Quiesce the MSM8953 APCS watchdog before decompression in SEC.
     mov w4, #0xb010000
     add w4, w4, #7, lsl #12
@@ -58,9 +62,47 @@
     isb
     br x5
 
-    // Fixed offset shared with M1721Boot.h. Only the probe supplies fields
-    // after the status word. A loader refusal returns its stage and status.
+    // Fixed offset shared with M1721Boot.h. The marker selects the FAT size
+    // and whether Linux is present at 0x40880000.
 .org 0x3f8
+#ifdef NATIVE_DISK_SIZE
+    .ascii "M6NATIVE"
+.Lreturn:
+    // Loader refused the image before XNU entry. Show one magenta bar per
+    // stage on the measured RGB888 scanout, with no stack or firmware calls.
+    lsr w6, w0, #24
+    sub w7, w6, #1
+    cmp w7, #3
+    b.hi .Lfallback
+    mov w8, #0x90000000
+    add x8, x8, #1, lsl #12
+    mov w9, #255
+    mov w10, #3240
+4:
+    mov x11, #16
+5:
+    mov x12, x8
+    mov x13, #96
+6:
+    strb w9, [x12], #1
+    strb wzr, [x12], #1
+    strb w9, [x12], #1
+    subs x13, x13, #1
+    b.ne 6b
+    add x8, x8, x10
+    subs x11, x11, #1
+    b.ne 5b
+    add x8, x8, x10, lsl #3
+    subs w6, w6, #1
+    b.ne 4b
+    dsb sy
+.Lfallback:
+    // There is no Linux payload in this layout. Fail closed on a wrong
+    // EL, entry address, FDT pointer or rejected kernel.
+    msr daifset, #15
+    wfe
+    b .Lfallback
+#else
     .ascii "M6RETURN"
 .Lreturn:
     mov w16, w0
@@ -112,6 +154,7 @@
     cmp x7, x6
     b.ls .Lnext
 .Llinux:
+.Lfallback:
     msr daifset, #15
     mov x1, #0
     mov x2, #0
@@ -140,5 +183,6 @@
 .Lvalue:
     .ascii "00000000-00000000-00000000-00000000-00000000-00000000"
 .Lend:
+#endif
 .org 0x1000
 .Lpayload:

@@ -400,7 +400,11 @@ S_RULE_2=
 # Compilation rules to generate .o from .c for normal files
 #
 C_RULE_0=@$(LOG_CC) "$@"
+# UniXNU replays these compile commands to build the native archives.
+# -MJ emits a record alongside the real object in the bootstrap pass.
+UNIXNU_RECORD = $(if $(filter startup.o prng_random.o IOPlatformExpert.cpo,$(@F)),-MJ $@.json)
 C_RULE_1A=$(_v)${KCC} -c ${filter-out ${$@_CFLAGS_RM}, ${CFLAGS} ${CWARNFLAGS}} -MD -MF $(@:o=d) -MP ${$@_CFLAGS_ADD} ${$@_CWARNFLAGS_ADD} ${INCFLAGS} ${$@_INCFLAGS}
+C_RULE_1A += $(UNIXNU_RECORD)
 C_RULE_1B=$(<F)
 C_RULE_2=
 
@@ -425,6 +429,7 @@ C_RULE_4B_D=${C_RULE_4B}
 #   for the object filename.
 P_RULE_0=@$(LOG_CXX) "$@"
 P_RULE_1A=$(_v)${KC++} -o $@ -c ${CXXFLAGS} ${filter-out ${$@_CFLAGS_RM}, ${CFLAGS} ${CXXWARNFLAGS}} -MD -MF $(@:o=d) -MP ${$@_CFLAGS_ADD} ${$@_CXXWARNFLAGS_ADD} ${INCFLAGS} ${$@_INCFLAGS}
+P_RULE_1A += $(UNIXNU_RECORD)
 P_RULE_1B=$(<F)
 P_RULE_2=
 

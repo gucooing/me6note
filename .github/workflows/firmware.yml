@@ -47,6 +47,7 @@ jobs:
             --local-module "soc:msm8953=$PWD/.local/ref/UniXNU-msm8953-common"
           mkdir -p out/uefi
           cp "$fw/Build/m1721Pkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd" out/uefi/
+          python3 scripts/pack_firmware.py --check-fd out/uefi/SILICIUM_UEFI.fd
           cd out/uefi
           test "$(stat -c '%s' SILICIUM_UEFI.fd)" = 3145728
           sha256sum SILICIUM_UEFI.fd | tee SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
