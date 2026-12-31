@@ -56,8 +56,6 @@ def stage(source, output):
     template = source / "Platforms/Xiaomi/whyredPkg"
     pkg = output / "Platforms/Meizu/m1721Pkg"
     files = {"m1721.dsc": (SRC / "m1721.dsc").read_bytes()}
-    files["Drivers/M1721ProbeDxe/M1721ProbeDxe.c"] = (SRC / "M1721ProbeDxe.c").read_bytes()
-    files["Drivers/M1721ProbeDxe/M1721ProbeDxe.inf"] = (SRC / "M1721ProbeDxe.inf").read_bytes()
     for name in ("MemoryMapLib", "ConfigurationMapLib"):
         inf = f"Library/{name}/{name}.inf"
         files[inf] = (template / inf).read_bytes()
@@ -94,7 +92,6 @@ def stage(source, output):
                 "  INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf",
                 "  INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf",
                 "  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf",
-                "  INF m1721Pkg/Drivers/M1721ProbeDxe/M1721ProbeDxe.inf",
                 "  INF DarwinBootPkg/Driver/DarwinBoot.inf",
                 "  INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf",
             ])
