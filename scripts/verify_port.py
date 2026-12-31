@@ -56,6 +56,12 @@ def check_vendored_kernel():
     require(not missing, f"XNU build tools missing Git execute bits: {missing}")
     require((KERNEL / "bsd/kern/source_pthread_bootstrap.c").is_file(),
             "missing pthread registration source")
+    # The public XNU tree makes start.s, exception vectors and pmap optional.
+    # Missing groups can otherwise go unnoticed until the last link step.
+    master = (KERNEL / "config/MASTER.arm64.bcm2837").read_text(encoding="utf8")
+    base = next(line for line in master.splitlines() if line.lstrip("# ").startswith("KERNEL_BASE "))
+    require({"nos_arm_asm", "nos_arm_pmap", "config_pmap_ppl"} <= set(base.split()),
+            "m1721 is missing the public ARM64 machine layer")
     flag = "-enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang"
     require(flag not in (KERNEL / "makedefs/MakeInc.def").read_text(encoding="utf8"),
             "vendored XNU still contains the removed clang flag")

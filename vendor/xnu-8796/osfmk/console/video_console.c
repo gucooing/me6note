@@ -117,7 +117,7 @@
 
 struct vc_info vinfo;
 
-#if defined(ARM64_BOARD_CONFIG_BCM2837)
+#if defined(UNIXNU_M1721)
 #include <console/m1721_scanout.h>
 
 static volatile uint32_t *m1721_panel;
@@ -2904,7 +2904,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
 			new_vinfo.v_baseaddr = newVideoVirt + boot_vinfo->v_offset;                     /* Set the new framebuffer address */
 		}
 
-#if defined(ARM64_BOARD_CONFIG_BCM2837)
+#if defined(UNIXNU_M1721)
 		/* Bind only the reserved m1721 shadow. A later console switch must
 		 * never redirect an unrelated framebuffer to the boot display. */
 		m1721_shadow = 0;

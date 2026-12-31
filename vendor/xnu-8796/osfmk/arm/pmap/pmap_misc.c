@@ -38,6 +38,14 @@
  */
 
 
+#if SCHED_HYGIENE_DEBUG && (DEVELOPMENT || DEBUG) && !XNU_MONITOR
+bool
+pmap_pending_preemption(void)
+{
+	return _pmap_pending_preemption_real();
+}
+#endif
+
 void
 pmap_abandon_measurement(void)
 {

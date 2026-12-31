@@ -55,6 +55,11 @@ def main():
     env = kernel.version_env(modules, ctx)
     require(env["UNIXNU_XNU_COMMIT"] == revision and env["UNIXNU_XNU_VERSION"] == OS["os"]["xnu_version"],
             "kernel reference and toolchain inputs disagree")
+    pthread_tag = env["UNIXNU_LIBPTHREAD_TAG"]
+    registration = (KERNEL / "bsd/kern/source_pthread_bootstrap.c").read_text(encoding="utf8")
+    require(f'.version = "{pthread_tag.removeprefix("libpthread-")}"' in registration,
+            "libpthread source and registration versions differ")
+    require(kernel.xnu_env(ctx).get("XNU_NATIVE_ARCH_TIMER") == "1", "m1721 needs the ARM timer")
     native = ctx.board["kernel"].get("prelink", {}).get("kernel")
     require(native and native.endswith("/mach.development.bcm2837.unstripped"),
             "missing Darwin 22 native kernel output path")
@@ -68,6 +73,11 @@ def main():
         # newvers.pl otherwise records only the generic ios-obj directory.
         os.environ["KERNEL_BUILD_OBJROOT"] = f"m1721/xnu-{OS['os']['xnu_version']}/{revision[:12]}"
         cli.cmd_build(ctx)
+        objects = (ctx.tree / native).with_name("link.filelist").read_text().splitlines()
+        missing = {"start.o", "locore.o", "cswitch.o", "pmap.o", "arm_vm_init.o", "video_console.o"} - {
+            name.rsplit("/", 1)[-1] for name in objects
+        }
+        require(not missing, f"missing ARM64 kernel link inputs: {sorted(missing)}")
         from pack_firmware import validate_kernel
         output = ctx.work / "kernel/kernel.macho"
         entry = validate_kernel(output.read_bytes())

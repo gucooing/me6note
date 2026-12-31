@@ -19,7 +19,7 @@
 #define __ARM_DEBUG__             7
 #define __ARM64_PMAP_SUBPAGE_L1__ 1
 
-#ifndef ASSEMBLER
+#if !defined(ASSEMBLER) && !defined(UNIXNU_M1721)
 
 #define PI3_UART
 
@@ -62,6 +62,6 @@
 
 #define PLATFORM_PANIC_LOG_PADDR        0x3c0fc000
 #define PLATFORM_PANIC_LOG_SIZE         16384        // 16kb
-#endif /* ! ASSEMBLER */
+#endif /* Raspberry Pi UART, GPIO and fixed panic buffer */
 
 #endif /* ! _PEXPERT_ARM_BCM2837_H */

@@ -482,7 +482,10 @@ LEXT(start_first_cpu)
 	adrp	x25, EXT(bootstrap_pagetables)@page	// Get the start of the page tables
 	ldr		x26, [x20, BA_BOOT_FLAGS]			// Get the kernel boot flags
 
-#if defined(BCM2837) && defined(XNU_NATIVE_ARCH_TIMER) && XNU_NATIVE_ARCH_TIMER
+#if defined(UNIXNU_M1721)
+#if !XNU_NATIVE_ARCH_TIMER
+#error m1721 requires the architectural timer and GIC, not the BCM2837 local interrupt controller
+#endif
 #include <arm64/m1721_entry.s>
 #endif
 

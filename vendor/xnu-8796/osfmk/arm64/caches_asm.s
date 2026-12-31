@@ -212,6 +212,7 @@ L_ipui_loop:
 	.globl EXT(CleanPoC_Dcache)
 	.globl EXT(clean_mmu_dcache)
 LEXT(CleanPoC_Dcache)
+LEXT(clean_mmu_dcache)
 #if  defined(APPLE_ARM64_ARCH_FAMILY)
 	dsb		sy
 	ret
@@ -276,6 +277,11 @@ L_cpudr_loop:
  */
 	.text
 	.align 2
+#if !defined(APPLE_ARM64_ARCH_FAMILY)
+	// Cortex-A53 uses the ordinary DC CVAC loop without Apple HID registers.
+	.globl EXT(CleanPoC_DcacheRegion_Force_nopreempt_nohid)
+LEXT(CleanPoC_DcacheRegion_Force_nopreempt_nohid)
+#endif
 LEXT(CleanPoC_DcacheRegion_internal)
 	#define CLINE_FLUSH_STRIDE MMU_CLINE
 

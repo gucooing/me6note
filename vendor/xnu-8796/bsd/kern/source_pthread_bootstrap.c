@@ -13,7 +13,7 @@ source_pthread_bootstrap(void)
 	static kmod_info_t info = {
 		.info_version = KMOD_INFO_VERSION,
 		.name = "source-libpthread",
-		.version = "519.120.4",
+		.version = "514.100.2",
 	};
 	source_pthread_status = pthread_start(&info, NULL);
 	if (source_pthread_status != KERN_SUCCESS) {
