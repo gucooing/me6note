@@ -51,6 +51,7 @@
   MemoryMapLib|m1721Pkg/Library/MemoryMapLib/MemoryMapLib.inf
   ConfigurationMapLib|m1721Pkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
   AcpiTableUpdateLib|BlackboltPkg/Library/AcpiTableUpdateLib/AcpiTableUpdateLib.inf
+  IoLib|MdePkg/Library/BaseIoLibIntrinsic/BaseIoLibIntrinsic.inf
   UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf
   FdtLib|MdePkg/Library/BaseFdtLib/BaseFdtLib.inf
 
