@@ -96,7 +96,7 @@ def stage(source, output):
                 "  INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf",
             ])
         elif rel == "Include/APRIORI.inc":
-            lines.extend([
+            additions = [
                 "  INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf",
                 "  INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf",
                 "  INF MdeModulePkg/Universal/PrintDxe/PrintDxe.inf",
@@ -105,7 +105,9 @@ def stage(source, output):
                 "  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf",
                 "  INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf",
                 "  INF DarwinBootPkg/Driver/DarwinBoot.inf",
-            ])
+            ]
+            require(lines and lines[-1].strip() == "}", "APRIORI block drift")
+            lines[-1:-1] = additions
         require(not any("whyredPkg/" in line for line in lines), "unexpected donor dependency")
         files[rel.replace("whyred", "m1721")] = ("\n".join(lines) + "\n").encode()
     for name, data in files.items():
