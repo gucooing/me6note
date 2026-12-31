@@ -16,3 +16,6 @@
   UefiBootServicesTableLib
   UefiRuntimeServicesTableLib
   DebugLib
+
+[Depex]
+  TRUE
