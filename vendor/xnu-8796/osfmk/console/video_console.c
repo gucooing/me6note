@@ -2983,6 +2983,14 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
 
 	case kPETextMode:
 		gc_graphics_boot = FALSE;
+#if defined(UNIXNU_M1721)
+		/* There is no serial console on this board. Use the static glyph
+		 * buffer until vcattach() acquires the screen with VM available. */
+		if (m1721_shadow && !vm_initialized && !gc_acquired) {
+			gc_enable(TRUE);
+			gc_acquired = TRUE;
+		}
+#endif
 		break;
 
 	case kPEAcquireScreen:

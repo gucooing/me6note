@@ -42,8 +42,9 @@ def main():
     from unixnu import cli, feeds, kernel
 
     cache, revision = kernel_reference()
+    jobs = min(os.cpu_count() or 1, 4)
     options = cli.parser().parse_args([
-        "build", "kernel", "-D", str(ROOT), "--skip-prelink", "-j", "3",
+        "build", "kernel", "-D", str(ROOT), "--skip-prelink", "-j", str(jobs),
         "--local-module", f"soc:msm8953={SOC}", "--local-module", f"refer:xnu={cache}",
     ])
     ctx = cli.Context(options)
