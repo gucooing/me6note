@@ -98,9 +98,9 @@ M1721DisableWatchdog (VOID)
 {
   // MSM8953 APCS WDT0. lk2nd leaves this running while a long DXE image
   // relocates and decompresses. Disable it before serial or framebuffer work.
-  MmioWrite32 (0x0B017008, 0);
-  MmioWrite32 (0x0B017004, 1);
-  MmioWrite32 (0x0B017000, 1);
+  *(volatile UINT32 *)(UINTN)0x0B017008 = 0;
+  *(volatile UINT32 *)(UINTN)0x0B017004 = 1;
+  *(volatile UINT32 *)(UINTN)0x0B017000 = 1;
 }
 
 STATIC
