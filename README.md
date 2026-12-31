@@ -28,6 +28,8 @@ python scripts/build_kernel.py --check-only
 | `kernel.macho` | 从 [XNU 构建](https://github.com/gucooing/me6note/actions/workflows/kernel.yml)下载 `m1721-xnu-native`。本地编译需要 Xcode 和 iPhoneOS SDK，按[工作流](.github/workflows/kernel.yml)准备工具，提交内核源码修改后运行 `python scripts/build_kernel.py` |
 | `SILICIUM_UEFI.fd` 与 `SHA256SUMS` | 从同一次 [UEFI 构建](https://github.com/gucooing/me6note/actions/workflows/firmware.yml)下载 `m1721-uefi-test`，或按 [Ubuntu 构建步骤](.github/workflows/firmware.yml)生成 |
 
+首次编译时，UniXNU 先生成内核头文件和编译记录，再构建 CoreCrypto、ArmCpu 等库并重新链接。第一轮 `kernel-bootstrap.log` 可能报告尚未生成的库符号缺失。以最终的 `Validated native ARM64 kernel`、产物上传结果和任务状态为准。若构建在生成编译记录时终止，先查该步骤的首条编译错误。
+
 ## 打包原生内核
 
 将三个产物放在 `.local/artifacts/m1721/`。本机的 `.local/capture/boot.img` 应为完整 32 MiB 启动分区副本，`.local/capture/live.dtb` 为 Android 运行时设备树。以下命令使用 POSIX shell。

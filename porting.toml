@@ -110,7 +110,7 @@ paths = ["board.toml", "configs/**"]
 inputs = ["Adreno 506。"]
 configuration = ["当前关闭 GPU 驱动。"]
 procedure = ["分别验证软件画面与硬件加速。"]
-findings = ["LK 扫描输出可用于早期标记。"]
+findings = ["m1721_defconfig 关闭原生 Adreno 驱动。内核文字由 CPU 写入 LK 留下的扫描缓冲区。"]
 completion = ["在本机验证加速绘制。"]
 limits = ["没有 GPU 加速或 Metal 支持。"]
 next_action = ["先验证软件显示。"]
@@ -149,14 +149,14 @@ paths = ["drivers/ArmCpu/**", "firmware/entry.S", "docs/hardware.md"]
 inputs = ["PM8953 和 PMI8950。"]
 configuration = ["保留引导器设置的供电和频率。"]
 procedure = ["监测温度、电池和供电状态。"]
-findings = ["CPU0 启动路径不调整电压。"]
+findings = ["ArmCpu 在 CPU0 注册后记录 GICv2 初始化状态。此路径沿用引导器设置的电压和时钟。"]
 completion = ["在实机验证温控、电池读数与关机行为。"]
 limits = ["尚无 XNU 电源管理。"]
 next_action = ["读取温度和供电状态。"]
 
 [[area]]
 id = "packaging"
-status = "implemented"
+status = "host-verified"
 components = ["XnuPrelink"]
 paths = ["vendor/xnu-8796/**", "scripts/build_kernel.py", "scripts/pack_firmware.py", "scripts/verify_port.py", "tests/**"]
 inputs = ["本机 boot 分区副本、固件、ADT 和可选的原生内核。"]
@@ -166,7 +166,7 @@ findings = ["原生卷能加载独立 XNU。源码版 CoreCrypto 按 SYSCTL 末�
 completion = ["固件能从只读卷装入通过打包检查的内核，启动核输出 IOKit 日志。"]
 limits = ["没有预链接原机扩展，未打包系统卷，运行时自检结果以设备日志为准。"]
 next_action = ["核对 CoreCrypto 注册提示、IOKit 平台初始化和 CPU0 注册。"]
-evidence = [{kind="source", reference="scripts/pack_firmware.py", result="检查独立内核的入口分支及 __BOOTDATA 中的 CoreCrypto 注册项。"}]
+evidence = [{kind="host", reference="https://github.com/gucooing/me6note/actions/runs/53015324037", revision="0d3e2e9da7ed3ea5f8b823957c568b070efd1eca", command="python scripts/build_kernel.py", result="ARM64 内核通过入口和启动表检查。CoreCrypto 的唯一启动项位于 SYSCTL 末尾。"}]
 
 [[area]]
 id = "diagnostics"
