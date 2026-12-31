@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <IOKit/IOCPU.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
@@ -23,6 +24,8 @@ extern "C" kern_return_t kernel_thread_start (void (*) (void *, wait_result_t), 
 extern "C" void thread_deallocate (thread_t);
 extern "C" thread_t current_thread (void);
 extern "C" kern_return_t thread_terminate (thread_t);
+extern "C" int m1721_attach_ramoops (uint32_t, uint32_t);
+static void m1721ConsoleStart (void);
 
 extern "C" {
 volatile uint32_t armcpu_registered = 0;
@@ -647,6 +650,7 @@ bool ArmCpu::start (IOService *provider)
   armcpu_registered = 1;
   if (!bootInitialized) { initCPU (true); }
   if (gIsGicV2 && armcpu_gic_ready) {
+    m1721ConsoleStart ();
     IOLog ("m1721: CPU%u registered, GICv2 enabled, timer IRQs=%llu\n", logicalId, armcpu_timer_interrupts);
   }
   registerService ();
@@ -718,6 +722,37 @@ static int64_t psciCall (bool hvc, uint64_t function, uint64_t a, uint64_t b, ui
     __asm__ volatile ("smc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3) : : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
   }
   return static_cast<int64_t> (x0);
+}
+
+static int m1721Restart (unsigned int type)
+{
+  if (type != kPERestartCPU) { return -1; }
+  // Keep the final screen readable before the normal PSCI reset request.
+  // At panic time only the 19.2 MHz architectural counter is needed.
+  const uint64_t start = counter ();
+  while (counter () - start < 15ULL * 19200000) { __asm__ volatile ("yield"); }
+  __asm__ volatile ("dsb sy" ::: "memory");
+  return static_cast<int> (psciCall (false, 0x84000009, 0, 0, 0));
+}
+
+static void m1721ConsoleStart (void)
+{
+  IORegistryEntry *chosen = IORegistryEntry::fromPath ("/chosen", gIODTPlane);
+  if (chosen == nullptr) { return; }
+  OSData *field = OSDynamicCast (OSData, chosen->getProperty ("m1721-ramoops-console"));
+  uint32_t region[3];
+  if (field != nullptr && field->getLength () == sizeof (region)) {
+    memcpy (region, field->getBytesNoCopy (), sizeof (region));
+    bool hvc = false;
+    if (!PE_halt_restart && psciConduit (&hvc) && !hvc &&
+        m1721_attach_ramoops (region[0], region[1])) {
+      PE_halt_restart = m1721Restart;
+      IOLog ("m1721: XNU ramoops %08x online, PSCI restart after 15 seconds\n", region[2]);
+    } else {
+      IOLog ("m1721: ramoops unavailable, keeping screen console\n");
+    }
+  }
+  chosen->release ();
 }
 
 void ArmCpu::startThread (void *argument, wait_result_t)

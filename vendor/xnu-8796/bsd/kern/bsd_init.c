@@ -922,7 +922,7 @@ bsd_init(void)
 			/* enforce sealedness */
 			int autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());
 			if (autherr) {
-				panic("rootvp not authenticated after mounting");
+				panic("rootvp not authenticated after mounting (errno %d)", autherr);
 			}
 		}
 	}

@@ -119,9 +119,31 @@ struct vc_info vinfo;
 
 #if defined(UNIXNU_M1721)
 #include <console/m1721_scanout.h>
+#include <console/m1721_ramoops.h>
 
 static volatile uint32_t *m1721_panel;
 static vm_offset_t m1721_shadow;
+static volatile struct m1721_ramoops *m1721_log;
+
+int m1721_attach_ramoops(uint32_t address, uint32_t length);
+
+int
+m1721_attach_ramoops(uint32_t address, uint32_t length)
+{
+	if (address != M1721_CONSOLE_PA || length != M1721_CONSOLE_SIZE || m1721_log) {
+		return 0;
+	}
+	volatile struct m1721_ramoops *log = (volatile struct m1721_ramoops *)
+	    ml_io_map_unmappable(address, length, VM_WIMG_IO);
+	if (!m1721_console_valid(log)) {
+		if (log) {
+			ml_io_unmap((vm_offset_t)log, length);
+		}
+		return 0;
+	}
+	m1721_log = log;
+	return 1;
+}
 
 static void
 m1721_console_update(unsigned x, unsigned y, unsigned width, unsigned height)
@@ -1250,6 +1272,9 @@ vcputc_options(char c, __unused bool poll)
 	if (gc_initialized && gc_enabled) {
 		VCPUTC_LOCK_LOCK();
 		if (gc_enabled) {
+#if defined(UNIXNU_M1721)
+			m1721_console_append(m1721_log, c);
+#endif
 			gc_hide_cursor(gc_x, gc_y);
 			gc_putchar(c);
 			gc_show_cursor(gc_x, gc_y);

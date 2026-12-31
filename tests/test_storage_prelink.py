@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_storage import INHERITED, METHODS, OWN, PURE, SLIDE, imports
-from storage_prelink import PRELINK, compact
+from storage_prelink import PRELINK, compact, omit_debug_records
 
 
 @unittest.skipUnless((PRELINK / "native_prelink.py").is_file(), "run verify_port.py --fetch")
@@ -67,3 +67,29 @@ class StorageLinkTests(unittest.TestCase):
         self.assertEqual(len(compact(data, self.macho)), len(data) - 2 * 4096)
         with self.assertRaisesRegex(ValueError, "trailing"):
             compact(data + b"x", self.macho)
+
+    def test_omit_only_local_debug_records(self):
+        # Two locals, a contiguous debug suffix and one external symbol.
+        names = b"\0_local\0_other\0_export\0"
+        data = bytearray(512 + 5 * 16 + 8 + len(names))
+        struct.pack_into("<8I", data, 0, 0xfeedfacf, 0x100000c, 0, 2, 3, 176, 1, 0)
+        struct.pack_into("<II16s4Q4I", data, 32, 25, 72, b"__LINKEDIT", 0x4000, 4096,
+                         512, len(data) - 512, 1, 1, 0, 0)
+        struct.pack_into("<6I", data, 104, 2, 24, 512, 5, 600, len(names))
+        struct.pack_into("<8I", data, 128, 11, 80, 0, 4, 4, 1, 5, 0)
+        struct.pack_into("<II", data, 184, 592, 1)
+        struct.pack_into("<I", data, 592, 0x80000000)
+        for i, (name, kind) in enumerate(((1, 14), (8, 14), (0, 100), (0, 36), (15, 15))):
+            struct.pack_into("<IBBHQ", data, 512 + i * 16, name, kind, 1, 0, 0x8000 + i)
+        data[600:] = names
+        small = omit_debug_records(data, self.macho)
+        self.assertEqual(small[512:], data[512:544] + data[576:])
+        self.assertEqual(struct.unpack_from("<4I", small, 112), (512, 3, 568, len(names)))
+        self.assertEqual(struct.unpack_from("<6I", small, 136), (0, 2, 2, 1, 3, 0))
+        self.assertEqual(struct.unpack_from("<II", small, 184), (560, 1))
+        self.assertEqual(omit_debug_records(small, self.macho), small)
+        for at, value in ((580, 0x24), (564, 14), (595, 0), (184, 0), (116, 6), (128, 3)):
+            bad = data.copy()
+            bad[at] = value
+            with self.subTest(at=at), self.assertRaises(ValueError):
+                omit_debug_records(bad, self.macho)

@@ -6,18 +6,19 @@ not demonstrate extension startup, media discovery or a mounted filesystem.
 import argparse
 import hashlib
 from pathlib import Path
-import plistlib
 import struct
 import sys
 import zipfile
 
-from check_board import ROOT, OS, decode_adt, require
+from check_board import ROOT, OS, decode_adt, require, restore_identity
 from disk_maps import check_disk_properties
 from build_storage import FAMILY, SLIDE
 from pack_firmware import NATIVE_SIZE, fat_volume, read_volume, validate_kernel
 
 PRELINK = ROOT / ".local/ref/UniXNU/kits/XnuPrelink"
 VOLUME = "com.apple.filesystems.apfs"
+ZLIB = "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib"
+ZLIB_TEXT_HASH = "2e6575af106a4fab48edf1d1bec7db8e595f239070e4e2112462645d560a06bf"
 ARM64_HASH = "ae36144edbd1aebce562b662ed0c19053c95026d0950eeab5c9e695fe72e2f71"
 
 
@@ -25,12 +26,7 @@ def load_cache(ipsw):
     """The pinned kernelcache is an IM4P with one ordinary ARM64 slice."""
     import lzfse
     with zipfile.ZipFile(ipsw) as z:
-        manifest = z.read("BuildManifest.plist")
-        require(hashlib.sha256(manifest).hexdigest() == OS["verification"]["manifest_sha256"],
-                "unexpected build manifest")
-        identity, = [entry for entry in plistlib.loads(manifest)["BuildIdentities"]
-                     if entry["Info"]["DeviceClass"] == OS["ipsw"]["device_class"]
-                     and entry["Info"]["RestoreBehavior"] == "Erase"]
+        identity = restore_identity(z)
         path = identity["Manifest"]["KernelCache"]["Info"]["Path"]
         data = z.read(path)
         require(data[8:12] == b"IM4P" and data[14:18] == b"krnl", "expected an IM4P kernel")
@@ -41,6 +37,66 @@ def load_cache(ipsw):
     raw = cache[at:]
     require(hashlib.sha256(raw).hexdigest() == ARM64_HASH, "unexpected D20AP kernelcache")
     return raw
+
+
+def omit_debug_records(data, macho):
+    """Drop only the contiguous local N_STAB suffix in the 8796 linker output.
+
+    This runs on the source-built XNU *before* prelink. Keep the original
+    storage-input.macho for debugging. No names, runtime symbols, section
+    bytes, VM addresses or relocation entries need to be rewritten.
+    """
+    image = macho(data)
+    le, = [s for s in image["segments"] if s["name"] == "__LINKEDIT"]
+    require(not le["sections"] and le["fileoff"] + le["filesize"] == len(data)
+            and all(s is le or s["fileoff"] + s["filesize"] <= le["fileoff"]
+                    for s in image["segments"]), "expected a final kernel __LINKEDIT")
+    commands = image["commands"]
+    require(all(cmd in (2, 5, 11, 0x19, 0x1b, 0x26, 0x2a, 0x32) for cmd, _, _ in commands),
+            "unexpected kernel link-edit command")
+    sym, = [pos for cmd, pos, size in commands if cmd == 2 and size == 24]
+    dyn, = [pos for cmd, pos, size in commands if cmd == 11 and size == 80]
+    start, total, strings, length = struct.unpack_from("<4I", data, sym + 8)
+    fields = list(struct.unpack_from("<18I", data, dyn + 8))
+    local, count = fields[1], fields[3]
+    indirect, entries = fields[12:14]
+    rel, nrel = fields[16:]
+    require(fields[:6] == [0, local, local, count, total, 0] and local + count == total
+            and not any(fields[6:12] + fields[14:16]), "unexpected kernel symbol partitions")
+    require(le["fileoff"] <= start and start + 16 * total == indirect
+            and indirect + 4 * entries <= strings and strings + length == len(data)
+            and (not nrel or le["fileoff"] <= rel <= start - 8 * nrel),
+            "unexpected kernel symbol offsets")
+    # Local relocations use section ordinals. Only special indirect symbols
+    # are allowed, since a real nlist index would require translation.
+    require(all(not (word & (1 << 27)) for _, word in struct.iter_unpack("<II", data[rel:rel + 8 * nrel]))
+            and all(index in (0x80000000, 0xc0000000)
+                    for index, in struct.iter_unpack("<I", data[indirect:indirect + 4 * entries])),
+            "kernel relocations reference symbol indices")
+    for cmd, pos, size in commands:
+        if cmd == 0x26:
+            require(size == 16 and sum(struct.unpack_from("<II", data, pos + 8)) <= start,
+                    "unexpected function starts")
+    for segment in image["segments"]:
+        for section in segment["sections"]:
+            require(struct.unpack_from("<I", data, section["command_offset"] + 60)[0] == 0,
+                    "unexpected section relocations")
+    kinds = data[start + 4:indirect:16]
+    first = next((i for i, kind in enumerate(kinds) if kind & 0xe0), local)
+    require(first <= local and all(kind & 0xe0 for kind in kinds[first:local])
+            and all(not kind & 0xe0 for kind in kinds[local:]), "unexpected N_STAB layout")
+    if first == local:
+        return data
+    removed = (local - first) * 16
+    out = bytearray(data[:start + first * 16])
+    out.extend(data[start + local * 16:])
+    fields[1] = fields[2] = first
+    fields[4] = first + count
+    fields[12] -= removed
+    struct.pack_into("<18I", out, dyn + 8, *fields)
+    struct.pack_into("<4I", out, sym + 8, start, first + count, strings - removed, length)
+    struct.pack_into("<Q", out, le["command_offset"] + 48, le["filesize"] - removed)
+    return bytes(out)
 
 
 def compact(data, macho):
@@ -94,7 +150,7 @@ def compact(data, macho):
 
 
 CRYPTO = "com.apple.kec.corecrypto"
-MODULES = {FAMILY, VOLUME, CRYPTO, "com.apple.driver.AppleEffaceableStorage",
+MODULES = {FAMILY, VOLUME, CRYPTO, ZLIB, "com.apple.driver.AppleEffaceableStorage",
            "com.apple.iokit.CoreAnalyticsFamily", "com.apple.iokit.IOCryptoAcceleratorFamily",
            "com.apple.kext.CoreTrust", "com.apple.security.AppleImage4"}
 
@@ -221,7 +277,17 @@ def check_cache(image, np):
             "original corecrypto text integrity mismatch")
     by_name = {n: va for n, kind, va in symbols(image, kernel) if kind & 0xee == 0xe}
     check_dispatch(read, modules, by_name)
-    print("OK  8 split extensions, sparse index, corecrypto text integrity and 190 block methods")
+    personality = entries[ZLIB]["IOKitPersonalities"][ZLIB]
+    require(personality.get("CFBundleIdentifier") == ZLIB
+            and personality.get("IOProviderClass") == "IOResources"
+            and personality.get("IOResourceMatch") == "IOBSD"
+            and personality.get("com.apple.AppleFSCompression.providesType4") is True,
+            "missing IOBSD decmpfs type 4 provider")
+    code, = [s for s in modules[ZLIB]["segments"] if s["name"] == "__TEXT_EXEC"]
+    require(hashlib.sha256(read(code["va"], code["filesize"])).hexdigest() == ZLIB_TEXT_HASH,
+            "unexpected D20AP file decompressor code")
+    print(f"OK  {len(MODULES)} split extensions, decmpfs type 4, sparse index, "
+          "corecrypto text integrity and 190 block methods")
 
 
 def main():
@@ -239,11 +305,20 @@ def main():
     adt = (ROOT / "out/m1721-test.adt").read_bytes()
     require(check_disk_properties(decode_adt(adt)["/device-tree/chosen"], OS["verification"]),
             "run map_storage.py before prelink")
-    image, report = emit(native, original, [VOLUME], SLIDE, page_size=4096)
+    lean = omit_debug_records(native, np.macho)
+    exports = np.exports(lean, np.macho(lean))
+    require(validate_kernel(lean, storage_input=True) == entry and
+            np.exports(native, np.macho(native)) == exports,
+            "kernel entry or exported symbols changed")
+    print(f"OK  omitted {len(native) - len(lean)} bytes of local N_STAB records from boot copy")
+    image, report = emit(lean, original, [VOLUME, ZLIB], SLIDE, page_size=4096)
     require(set(report["components"]) == MODULES, "incomplete APFS dependency set")
     small = compact(image, np.macho)
     require(validate_kernel(small) == entry, "native entry changed")
     check_cache(small, np)
+    targets = {b["new_target"] for b in report["bindings"] if b["module"] == ZLIB and b["kind"] == "kernel"}
+    require({"_register_decmpfs_decompressor", "_unregister_decmpfs_decompressor"} <=
+            {name for addr in targets for name in exports.get(addr, ())}, "missing decmpfs bindings")
     files = read_volume(fat_volume(small, adt, NATIVE_SIZE))
     require(files == {b"KERNEL     ": small, b"KERNEL  ADT": adt}, "FAT readback failed")
     print("OK  bindings:", report["pointer_counts"])
