@@ -1,0 +1,189 @@
+schema_version = 1
+
+[device]
+name = "m1721"
+soc = "MSM8953"
+os_profile = "ios-16.7.16-20H392"
+summary = "3 GiB / 32 GB Meizu M6 Note. Android RAM handoff and 24-bit scanout probed. UEFI and XNU have not booted."
+
+[[area]]
+id = "configuration"
+status = "host-verified"
+components = ["SoftwareAES"]
+paths = ["board.toml", "feeds.toml", "os-profiles/**", "configs/**", "scripts/check_board.py"]
+inputs = ["MSM8953 QRD SKU3, D20AP, 20H392 build manifest."]
+configuration = ["Use arm64 and 4 KiB pages, with the device-local iOS profile."]
+procedure = ["Compare the resolved profile, Android FDT and D20AP properties after ADT generation."]
+findings = ["D20AP uses artwork-device-subtype 569 and a 2x product scale."]
+completion = ["DTB conversion and the Apple model, product and button comparisons pass."]
+limits = ["No iOS kernel binary or SoftwareAES execution."]
+next_action = ["Validate the kernel ABI inputs on a supported host."]
+evidence = [{kind="host", reference="scripts/check_board.py", command="python scripts/check_board.py --boot .local/capture/boot.img --live .local/capture/live.dtb --ipsw <local-ipsw> --compare-apple", revision="b549e7353bebc1079178a5732d8b2b1006e9fe85", result="DTB and ADT checks, Apple manifest and identity comparison passed."}]
+
+[[area]]
+id = "firmware"
+status = "planned"
+components = ["DarwinBoot"]
+paths = ["probe/**", "scripts/handoff.py", "board.toml"]
+inputs = ["Measured temporary boot at EL1, x0=0x43400000."]
+configuration = ["Android v0, 2048-byte pages, gzip Image and appended Qualcomm DTB."]
+procedure = ["Keep a Linux fallback and verify the memory map before any UEFI handoff."]
+findings = ["The LK entry is 0x40080000 despite the Android header's 0x80008000 field."]
+completion = ["A memory-only firmware image starts a UEFI application and returns a reliable log."]
+limits = ["Only the ARM64 Linux wrapper has run, no firmware volume yet."]
+next_action = ["Implement a minimal m1721 UEFI platform using measured reservations and 24-bit output."]
+evidence = [{kind="source", reference="docs/hardware.md", result="Pre-Linux measurements."}]
+
+[[area]]
+id = "cpu"
+status = "implemented"
+components = ["ArmCpu", "ArmDTPlatform"]
+paths = ["cpu/**", "scripts/stage_armcpu.py", "tests/gic_contract.cpp"]
+inputs = ["GICv2 distributor and CPU interface, ARM timer INTID 20, SMC PSCI."]
+configuration = ["Stage the daisy driver with only CPU0 and timer support, leaving clocks untouched."]
+procedure = ["Check the translated MMIO registers and compile the C++ assertions for ARM64."]
+findings = ["Generic ArmCpu requires a GICv3 redistributor. The m1721 maps a 4 KiB GICC."]
+completion = ["XNU timer interrupt counter increments on CPU0."]
+limits = ["Only staging and register contract checked. No XNU compile, timer delivery, SPI routing or SMP test."]
+next_action = ["Resolve XNU 8796 IOKit API differences and compile the driver."]
+evidence = [{kind="source", reference="scripts/stage_armcpu.py", result="Pinned GICv2 candidate excludes donor PLL and voltage changes."}]
+
+[[area]]
+id = "memory"
+status = "implemented"
+components = []
+paths = ["dts/**", "scripts/check_board.py"]
+inputs = ["Two adjacent DRAM banks, seven fixed or conservatively reserved intervals."]
+configuration = ["One installed memory span of 3 GiB for the ADT converter."]
+procedure = ["Check the live FDT and the boot image separately."]
+findings = ["The static Android memory field is zero until LK populates it."]
+completion = ["The UEFI allocator and XNU both exclude all protected and live ranges."]
+limits = ["Reserved-memory does not automatically create XNU memory exclusions."]
+next_action = ["Validate the UEFI memory descriptors and bound an initial XNU window."]
+evidence = [{kind="source", reference="dts/m1721.dts", result="Explicit memory holes and scanout range."}]
+
+[[area]]
+id = "storage"
+status = "planned"
+components = []
+paths = ["dts/**", "docs/hardware.md"]
+inputs = ["SDCC1 eMMC, 512-byte sectors, 55 GPT partitions."]
+configuration = ["Expose only controller resources at this stage."]
+procedure = ["Compare read-only GPT and eMMC reads with the offline archive."]
+findings = ["The GPT reports 32 MiB for boot and 64 MiB for recovery."]
+completion = ["Read a known block using a board-specific driver and compare the digest."]
+limits = ["Android backup only. No firmware or XNU storage driver is enabled."]
+next_action = ["Start with a read-only test device or RAM disk."]
+evidence = []
+
+[[area]]
+id = "display"
+status = "implemented"
+components = ["GopFramebuffer"]
+paths = ["probe/**", "dts/**", "scripts/handoff.py"]
+inputs = ["MDP5 RGB888 scanout, TCL HX8399C, 1080x1920."]
+configuration = ["0x90001000 base, 3240-byte stride, 0x5eec00 visible bytes."]
+procedure = ["Read the scanout registers before Linux and restore a 48-row test stripe."]
+findings = ["Android's 4352-byte fb0 stride cannot be used at LK entry."]
+completion = ["Render legible text with correct colors using a 32-to-24-bit GOP presentation path."]
+limits = ["RAM readback passed. Color order and UEFI GOP have not been observed."]
+next_action = ["Implement the 24-bit output path, with a color-order check on the panel."]
+evidence = [{kind="device", reference="docs/hardware.md", command="adb shell getprop ro.boot.m6bar", revision="b549e7353bebc1079178a5732d8b2b1006e9fe85", result="00000001 returned after drawing, sampling and restoring the stripe."}]
+
+[[area]]
+id = "input"
+status = "planned"
+components = []
+paths = ["dts/**", "docs/hardware.md"]
+inputs = ["FocalTech at QUP3 0x38, reset 64, IRQ 65, Home GPIO 141."]
+configuration = ["Describe the active panel variant separately from daisy's Goodix device."]
+procedure = ["Compare Linux driver binding, coordinate bounds and supply phandles."]
+findings = ["Three candidate touch nodes exist. Only fts_ts binds on this unit."]
+completion = ["Report one full touch cycle and a Home press through the target HID path."]
+limits = ["No touch input in the boot wrapper or XNU."]
+next_action = ["Check the FocalTech report format before adding a driver."]
+evidence = []
+
+[[area]]
+id = "gpu"
+status = "planned"
+components = []
+paths = ["board.toml", "configs/**"]
+inputs = ["Adreno 506."]
+configuration = ["No GPU driver in the early profile."]
+procedure = ["Validate software output before enabling GPU resources."]
+findings = ["The stock splash scanout survives LK handoff."]
+completion = ["Accelerated drawing is separately verified on Adreno 506."]
+limits = ["No GPU acceleration or Metal support."]
+next_action = ["Keep hardware acceleration off until basic display works."]
+evidence = []
+
+[[area]]
+id = "network"
+status = "planned"
+components = []
+paths = ["dts/**"]
+inputs = ["WCNSS and modem reserved regions."]
+configuration = ["Do not reuse wireless firmware ranges for VM memory."]
+procedure = ["Review WLAN firmware and RPM dependencies after first boot."]
+findings = ["WCNSS starts at 0x8e700000 on this unit."]
+completion = ["WLAN traffic and radio behavior are measured separately."]
+limits = ["No wireless, telephony or baseband integration."]
+next_action = ["Preserve reservations through firmware startup."]
+evidence = []
+
+[[area]]
+id = "audio"
+status = "planned"
+components = []
+paths = ["dts/**", "docs/hardware.md"]
+inputs = ["ADSP firmware reservation and Android sound-card binding."]
+configuration = ["No audio component selected."]
+procedure = ["Identify codec and amplifier routing from the board tree."]
+findings = ["ADSP firmware span is 0x01100000 bytes."]
+completion = ["Safe playback on one verified route."]
+limits = ["No audio implementation."]
+next_action = ["Document the codec power sequence after platform bring-up."]
+evidence = []
+
+[[area]]
+id = "power"
+status = "planned"
+components = []
+paths = ["scripts/stage_armcpu.py", "docs/hardware.md"]
+inputs = ["PM8953 and PMI8950, stock clock settings."]
+configuration = ["Omit daisy CPU voltage and frequency programming."]
+procedure = ["Verify the staged source and use short temporary boots."]
+findings = ["The donor CPU source includes board-specific clock programming."]
+completion = ["Reliable thermal, charger and battery readings plus clean shutdown."]
+limits = ["No XNU power management or deep sleep."]
+next_action = ["Establish temperature and supply monitoring before long runtime tests."]
+evidence = []
+
+[[area]]
+id = "packaging"
+status = "implemented"
+components = ["XnuPrelink"]
+paths = ["patches/**", "scripts/ram_probe.py", "scripts/handoff.py", "scripts/verify_port.py"]
+inputs = ["This unit's v0 boot image, Android kernel and ramdisk, plus a separate D20AP IPSW."]
+configuration = ["Local artifacts under out. No persistent install recipe."]
+procedure = ["Validate the original image, compile the wrapper and emulate it before packaging."]
+findings = ["Both the stock and prefixed Linux images boot through Fastboot."]
+completion = ["A reproducible full UniXNU image and matching iOS kernel set."]
+limits = ["Linux probe packaging only. The initial nine patches do not implement prelink."]
+next_action = ["Build a firmware-only test before integrating the prelinked kernel."]
+evidence = [{kind="source", reference="scripts/handoff.py", result="Build and emulation code for the Linux control."}]
+
+[[area]]
+id = "diagnostics"
+status = "device-verified"
+components = []
+paths = ["probe/**", "scripts/handoff.py", "docs/hardware.md"]
+inputs = ["Current bootloader, local LineageOS image, writable command-line placeholder."]
+configuration = ["Temporary wrapper passes register samples to Android boot properties."]
+procedure = ["Read the marker after a RAM boot, then reboot normally and recheck startup partitions."]
+findings = ["EL1, 19.2 MHz, 0x40080000 entry, FDT at 0x43400000."]
+completion = ["Android reports the measurement and a subsequent normal boot has no marker."]
+limits = ["This mechanism requires reaching Android. It cannot recover an XNU panic."]
+next_action = ["Add an independent firmware log path before removing the Linux fallback."]
+evidence = [{kind="device", reference="docs/hardware.md", command="adb shell getprop ro.boot.m6hand", revision="b549e7353bebc1079178a5732d8b2b1006e9fe85", result="Measured handoff and verified normal reboot."}]
