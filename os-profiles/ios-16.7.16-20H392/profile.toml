@@ -23,10 +23,25 @@ fetch = ["DeviceTree", "KernelCache", "OS", "Cryptex1,SystemOS"]
 [kernel.prelink]
 kernel = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped"
 
+[payload.adt]
+# APFS System volume of the D20AP OS image, distinct from the container and SystemOS.
+root_match_volume_uuid = "CA538815-24C1-4EB7-9295-4D7B0F5BB9EE"
+
 [verification]
 ipsw_bytes = 6035280776
 ipsw_sha256 = "601cb23e740dacf8b61271fe02ffd5b3c146b518abb5a6e6b286e5f0475fe43b"
 manifest_sha256 = "d8e9ad51b7f404f9a7f90ed10b8d08e31c5db958b646b853c22a34cd9eb0e6e1"
+
+# Full disks and the SHA-256 of their ordered 128 KiB block digests.
+[verification.OS]
+sectors = 10719299
+sha256 = "a0b777b7b494ac26ebf65e2afd1a05bf44d8cd3bc5932ae6a8ece9411fd19d62"
+table_sha256 = "bc572fe4a324d47a78463edc48efd4836d0cc0b6498367a42c0763685784bcb9"
+
+[verification.SystemOS]
+sectors = 5357568
+sha256 = "c30e091cd3aabfe0e045513b7270150373a9e0289a508dabb39ee64d6f7435a6"
+table_sha256 = "34e1a7c19dc8b1ab00132976552a843ff53f80c706a05d6e08753ddba9bdb5c0"
 
 [adt.root.string]
 model = "iPhone10,1"

@@ -8,18 +8,16 @@ import struct
 import subprocess
 import sys
 import tomllib
+import uuid
 import zipfile
 import zlib
+
+from root_volumes import check_system_volumes, require
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = tomllib.loads((ROOT / "board.toml").read_text(encoding="utf8"))
 PROFILE = ROOT / "os-profiles" / BOARD["board"]["os_profile"] / "profile.toml"
 OS = tomllib.loads(PROFILE.read_text(encoding="utf8"))
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
 
 
 def decode_adt(data):
@@ -51,9 +49,11 @@ def decode_adt(data):
     return nodes
 
 
-def darwin_adt(data, fdt):
+def darwin_adt(data, fdt, disks=None):
     """Publish FDT interrupt handles under the key Darwin 22 indexes in AddPHandle."""
     nodes = decode_adt(data)
+    if disks:
+        nodes["/device-tree/chosen"].update(disks)
     children = {path: [] for path in nodes}
     for path, props in nodes.items():
         parent = path.rsplit("/", 1)[0]
@@ -105,11 +105,22 @@ def reservations(tree, fdt):
                   for base, size in fdt.registers(n) if base and size)
 
 
+def check_root_match(chosen):
+    # IOFindBSDRoot reads this as an XML dictionary before trying boot arguments.
+    raw = chosen.get("root-matching", b"")
+    require(raw.endswith(b"\0") and b"\0" not in raw[:-1], "missing or invalid root-matching")
+    volume = str(uuid.UUID(OS["payload"]["adt"]["root_match_volume_uuid"])).upper()
+    require(plistlib.loads(raw[:-1], fmt=plistlib.FMT_XML) ==
+            {"IOProviderClass": "IOMedia", "IOPropertyMatch": {"UUID": volume}},
+            "expected the D20AP APFS System volume UUID")
+
+
 def check_handoff(hw, adt, fdt):
     top = "/device-tree"
     require(adt[top]["model"] == b"iPhone10,1\0", "unexpected Apple model")
     require(adt[top]["compatible"].startswith(b"D20AP\0"), "wrong device class")
     chosen = adt[top + "/chosen"]
+    check_root_match(chosen)
     require(chosen.get("unique-chip-id") == struct.pack("<Q", 1) and
             chosen.get("chip-id") == struct.pack("<I", OS["ipsw"]["chip_id"]),
             "expected the test identity for IOKit platform UUID generation")
@@ -223,45 +234,7 @@ def boot_dtb(raw):
     return tail
 
 
-def apfs_size(header, extent):
-    """Match the APFS superblock to the container, excluding any outer GPT."""
-    require(len(header) >= 48 and header[32:36] == b"NXSB", "missing APFS container header")
-    block, count = struct.unpack_from("<IQ", header, 36)
-    require(block == 4096 and count > 0 and block * count == extent, "APFS extent mismatch")
-    return extent
-
-
-def check_system_volumes(archive, files):
-    """Read the two 20H392 container headers directly from the verified IPSW."""
-    import lzfse
-    # OS is a UDIF with an Apple_APFS partition. Its first chunk is LZFSE.
-    with archive.open(files["OS"]) as disk:
-        end = disk.seek(-512, 2)
-        trailer = disk.read(512)
-        require(trailer[:4] == b"koly", "missing OS UDIF trailer")
-        offset, size = struct.unpack_from(">QQ", trailer, 216)
-        require(0 < size <= 16 << 20 and offset + size <= end, "invalid UDIF block list")
-        disk.seek(offset)
-        chunks = plistlib.loads(disk.read(size))["resource-fork"]["blkx"]
-        part, = [item["Data"] for item in chunks if item["Name"] == "Apple_APFS"]
-        require(part[:4] == b"mish" and len(part) >= 244, "invalid APFS partition map")
-        sectors, base = struct.unpack_from(">QQ", part, 16)
-        kind, start, length, at, stored = struct.unpack_from(">I4x4Q", part, 204)
-        at += base + struct.unpack_from(">Q", trailer, 24)[0]
-        require(kind == 0x80000007 and start == 0 and 0 < length <= sectors and
-                stored > 0 and at + stored <= offset, "unexpected first OS chunk")
-        disk.seek(at)
-        chunk = lzfse.decompress(disk.read(stored))
-        require(len(chunk) == length * 512, "incorrect first OS chunk length")
-        system = apfs_size(chunk, sectors * 512)
-    # SystemOS starts with the APFS container itself.
-    target = archive.getinfo(files["Cryptex1,SystemOS"])
-    with archive.open(target) as disk:
-        cryptex = apfs_size(disk.read(4096), target.file_size)
-    print(f"OK  APFS containers: OS {system >> 20} MiB, SystemOS {cryptex >> 20} MiB")
-
-
-def check_ipsw(path, adt, compare_apple):
+def check_ipsw(path, adt, compare_apple, prepare_volumes=False):
     spec, verify = OS["ipsw"], OS["verification"]
     require(path.stat().st_size == verify["ipsw_bytes"], "wrong IPSW length")
     with path.open("rb") as stream:
@@ -295,7 +268,8 @@ def check_ipsw(path, adt, compare_apple):
                         a, b = adt[key][field], stock[key][field]
                         require(a.startswith(b) if field == "compatible" else a == b, key + "/" + field)
             print("OK  D20AP model, product and button properties match Apple DT")
-            check_system_volumes(archive, files)
+            output = ROOT / ".local/volumes" / spec["build"] if prepare_volumes else None
+            check_system_volumes(archive, files, OS, output)
     print("OK  verified iPhone10,1 16.7.16 (20H392) IPSW and manifest")
 
 
@@ -307,7 +281,11 @@ def main():
     parser.add_argument("--boot", type=Path, help="raw boot partition saved locally")
     parser.add_argument("--ipsw", type=Path)
     parser.add_argument("--compare-apple", action="store_true", help="requires --ipsw and lzfse")
+    parser.add_argument("--prepare-volumes", action="store_true",
+                        help="save the verified OS and SystemOS disks under .local/volumes (requires --ipsw)")
     args = parser.parse_args()
+    if args.prepare_volumes:
+        args.compare_apple = True
     require(not args.compare_apple or args.ipsw, "--compare-apple requires --ipsw")
     scripts = args.unixnu.resolve() / "scripts"
     require((scripts / "unixnu/devicetree.py").is_file(), "pass --unixnu pointing at UniXNU")
@@ -335,7 +313,7 @@ def main():
         check_android(hw, fdt.read_fdt(boot_dtb(args.boot.read_bytes())), fdt, live=False)
         print("OK  32 MiB Android boot v0, 2048-byte pages, appended DTB")
     if args.ipsw:
-        check_ipsw(args.ipsw, tree, args.compare_apple)
+        check_ipsw(args.ipsw, tree, args.compare_apple, args.prepare_volumes)
     print("Host checks only. No firmware image or kernel boot.")
 
 

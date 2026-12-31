@@ -4,7 +4,7 @@ schema_version = 1
 name = "m1721"
 soc = "MSM8953"
 os_profile = "ios-16.7.16-20H392"
-summary = "魅蓝 Note 6，3 GiB / 32 GB。原生 XNU 已在实机进入 IOKit 并显示内核日志。目标为 iPhone 8 的 iOS 16.7.16，当前镜像不含 iOS 根卷。"
+summary = "魅蓝 Note 6，3 GiB / 32 GB。实机 XNU 已进入 BSD，正在等待根设备。iOS 16.7.16 的两个镜像已在 Android 侧验证，尚未挂载。"
 
 [[area]]
 id = "configuration"
@@ -14,10 +14,10 @@ paths = ["board.toml", "feeds.toml", "os-profiles/**", "configs/**", "scripts/ch
 inputs = ["iPhone10,1，D20AP，20H392，Darwin 22.6.0。"]
 configuration = ["ARM64，4 KiB 页，单启动核，独立内核使用源码构建的 CoreCrypto。"]
 procedure = ["比对原始 FDT、Android 启动镜像、IPSW 清单与生成的 ADT。"]
-findings = ["GIC 和 TLMM 同时提供 phandle 与 AAPL,phandle。主机检查 6 个中断使用者的引用、参数长度、启动随机种子和平台 UUID 所需的两个标识。"]
+findings = ["GIC 和 TLMM 同时提供 phandle 与 AAPL,phandle。主机检查 6 个中断使用者的引用、启动随机种子和平台标识。root-matching 指向 D20AP 的 APFS System 卷 UUID。"]
 completion = ["原包摘要、设备标识和内存配置均通过主机检查。"]
 limits = ["ADT 使用测试标识，未验证用户空间。"]
-next_action = ["在实机确认 IOKit 完成平台初始化。"]
+next_action = ["确认 IOMedia 发布与 System 卷一致的 UUID。"]
 evidence = [{kind="host", reference="scripts/check_board.py", revision="9ac2fbf74b74cb4a5dd4108c6aaec71d750fc923", command="python scripts/verify_port.py --device-files --ipsw .local/ipsw/iPhone_4.7_P3_16.7.16_20H392_Restore.ipsw", result="测试 ADT 与本机硬件描述相符，原包摘要、清单、机型、产品和按键字段通过校验。"}]
 
 [[area]]
@@ -31,7 +31,7 @@ procedure = ["临时启动 m1721-xnu-ram.img，读取手机屏幕上的内核输
 findings = ["DarwinBoot 交给原生内核的启动参数和设备树足以进入 IOKit。内核已显示内存分配器与 NVRAM 日志。"]
 completion = ["固件能装入 ARM64 内核并将控制权交给 XNU。"]
 limits = ["原生镜像只从内存卷读取启动文件，需要手动重启返回 Android。"]
-next_action = ["为系统卷确定可供内核使用的只读存储路径。"]
+next_action = ["核对带磁盘映射的 ADT 交接。"]
 evidence = [{kind="device", reference="docs/hardware.md", revision="6d552c7d2c7eb78be1f9a0e9dc471e7eeb3213fd", command="fastboot boot out/m1721-xnu-ram.img", result="XNU 输出 zone_init、Initializing serial KDP 和 IONVRAM.cpp 日志。"}]
 
 [[area]]
@@ -42,10 +42,10 @@ paths = ["drivers/ArmCpu/**", "cpu/**", "tests/gic_contract.cpp", "vendor/xnu-87
 inputs = ["Cortex-A53，GICv2，虚拟计时器 INTID 20。"]
 configuration = ["cpus=1，保留启动频率。"]
 procedure = ["检查中断映射、CPU0 注册和计时器计数。"]
-findings = ["启动核已执行 XNU。GICD 和 GICC 各占 4 KiB，计时器频率为 19.2 MHz。ArmCpu 在 CPU0 注册且 GICv2 启用后输出计时器计数。"]
+findings = ["启动核已执行 XNU。GICD 和 GICC 各占 4 KiB，计时器频率为 19.2 MHz。实屏确认 CPU0 注册和 GICv2 启用，计时器中断计数为 1。"]
 completion = ["XNU 启动核连续响应计时器中断。"]
-limits = ["GICv2 模式不支持系统挂起。未验证内核中断、其他核心和外设中断。"]
-next_action = ["确认 CPU0 注册并验证 armcpu_timer_interrupts 在不同时刻的读数持续增长。"]
+limits = ["GICv2 模式不支持系统挂起。未验证计时器持续工作、其他核心和外设中断。"]
+next_action = ["对比 CPU0 注册和磁盘初始化后的计时器计数。"]
 evidence = [{kind="source", reference="drivers/ArmCpu/M1721Gic.h", result="限制 GIC 寄存器映射并检查中断号。"}]
 
 [[area]]
@@ -56,24 +56,25 @@ paths = ["firmware/MemoryMapLib.c", "dts/**", "scripts/check_board.py", "scripts
 inputs = ["3 GiB DRAM，七段固定保留区。"]
 configuration = ["从 0xa8000000 起的 384 MiB 内存池申请 256 MiB 连续窗口。"]
 procedure = ["检查固件内存边界及 XNU 早期映射、内存分配器日志。"]
-findings = ["DarwinBoot 按内核虚拟基址对齐分配连续窗口。XNU 已执行早期页表切换，并开始分配内核对象。"]
+findings = ["DarwinBoot 按内核虚拟基址对齐分配连续窗口。实机已通过早期页表切换，进入 BSD。SDCC1 路径以 PIO 读取数据，使用 128 KiB 缓冲区。"]
 completion = ["启动核能通过早期映射进入内核线程并执行 IOKit。"]
 limits = ["尚未验证整个 3 GiB 内存的管理或外设 DMA。"]
-next_action = ["核对根卷驱动所需的 DMA 缓冲区与保留区边界。"]
+next_action = ["核对包含磁盘摘要表的设备树是否完整映射。"]
 evidence = [{kind="device", reference="docs/hardware.md", revision="6d552c7d2c7eb78be1f9a0e9dc471e7eeb3213fd", command="fastboot boot out/m1721-xnu-ram.img", result="内核在启动线程中显示 zone_init 和 IOKit NVRAM 日志。"}]
 
 [[area]]
 id = "storage"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["dts/**", "docs/hardware.md", "scripts/check_board.py", "tests/test_volumes.py"]
-inputs = ["SDCC1，eMMC，512 字节扇区。"]
-configuration = ["仅描述控制器资源。"]
-procedure = ["只读采样已知扇区，与本机离线副本比对。"]
-findings = ["SDCC1 使用 8 位总线。主机已核对 D20AP 的 APFS 容器头，OS 和 SystemOS 分别为 5234 MiB 和 2616 MiB。"]
+paths = ["dts/**", "docs/hardware.md", "scripts/check_board.py", "scripts/m1721_fiemap.c", "scripts/root_volumes.py", "tests/test_volumes.py", "vendor/xnu-8796/bsd/dev/m1721_*", "vendor/xnu-8796/iokit/bsddev/IOKitBSDInit.cpp"]
+inputs = ["SDCC1，32 GB eMMC，p55 上的 OS.raw 和 SystemOS.raw。"]
+configuration = ["只读 PIO，镜像按 128 KiB 分块核对 SHA-256。"]
+procedure = ["核对原包和磁盘摘要，在 Android 比对 FIEMAP 对应扇区和文件，启动时复核镜像头和尾块。"]
+findings = ["本机 76 个文件区段与 p55 扇区逐字节一致。OS 有 GPT，APFS 从 LBA 34 开始，SystemOS 为裸 APFS。XNU 的 SDCC1 路径只接受这两个镜像的摘要表。"]
 completion = ["能稳定读取指定扇区并以只读方式挂载根卷。"]
-limits = ["尚无可用的 XNU 存储驱动和 iOS 根卷。"]
-next_action = ["验证 SDCC1 只读访问。"]
+limits = ["XNU 读盘尚待实机验证。BSD 块设备未接入 IOStorageFamily 和 APFS。"]
+next_action = ["实机复核 SDCC1 和 System 卷超级块，接入 IOMedia 与 APFS。"]
+evidence = [{kind="source", reference="vendor/xnu-8796/bsd/dev/m1721_disk.c", result="OS 和 SystemOS 的读取分别校验每个分块，只在校验通过后返回数据。"}]
 
 [[area]]
 id = "display"
@@ -156,17 +157,17 @@ next_action = ["读取温度和供电状态。"]
 
 [[area]]
 id = "packaging"
-status = "host-verified"
+status = "device-verified"
 components = ["XnuPrelink"]
 paths = ["vendor/xnu-8796/**", "scripts/build_kernel.py", "scripts/pack_firmware.py", "scripts/verify_port.py", "tests/**"]
 inputs = ["本机 boot 分区副本、固件、ADT 和可选的原生内核。"]
 configuration = ["Android v0，4 MiB 交接卷或 46 MiB 原生卷。"]
 procedure = ["检查 ARM64 Mach-O、启动表、FAT 链与压缩镜像回读，实机核对内核文字。"]
-findings = ["原生卷能加载独立 XNU。源码版 CoreCrypto 按 SYSCTL 末尾注册，打包时检查实际链接的入口、阶段和次数。"]
+findings = ["实机完成 CoreCrypto 自检、PRNG 注册、IOKit 和 CPU0 初始化，进入 BSD 等待根设备。构建检查 SDCC1 和磁盘驱动已链接。"]
 completion = ["固件能从只读卷装入通过打包检查的内核，启动核输出 IOKit 日志。"]
-limits = ["没有预链接原机扩展，未打包系统卷，运行时自检结果以设备日志为准。"]
-next_action = ["核对 CoreCrypto 注册提示、IOKit 平台初始化和 CPU0 注册。"]
-evidence = [{kind="host", reference="https://github.com/gucooing/me6note/actions/runs/53015324037", revision="0d3e2e9da7ed3ea5f8b823957c568b070efd1eca", command="python scripts/build_kernel.py", result="ARM64 内核通过入口和启动表检查。CoreCrypto 的唯一启动项位于 SYSCTL 末尾。"}]
+limits = ["无原机预链接扩展。临时镜像不包含磁盘内容。"]
+next_action = ["验证本机文件映射和摘要表的传递。"]
+evidence = [{kind="device", reference="docs/hardware.md", revision="0d3e2e9da7ed3ea5f8b823957c568b070efd1eca", command="fastboot boot out/m1721-xnu-ram.img", result="实屏显示自检通过、timer IRQs=1 和 Waiting on IOMedia。"}, {kind="host", reference="https://github.com/gucooing/me6note/actions/runs/53015324037", revision="0d3e2e9da7ed3ea5f8b823957c568b070efd1eca", command="python scripts/build_kernel.py", result="ARM64 内核通过入口和启动表检查。CoreCrypto 的唯一启动项位于 SYSCTL 末尾。"}]
 
 [[area]]
 id = "diagnostics"
@@ -179,5 +180,5 @@ procedure = ["保留本次未剥离内核，将实屏 pc 和 lr - 4 对应到函
 findings = ["屏幕可显示异常类型、寄存器和故障地址。符号定位要求与实机运行的内核一致。"]
 completion = ["能区分固件加载错误、内核入口与内核初始化异常。"]
 limits = ["原生路径没有 ADB，屏幕只保留末尾日志。"]
-next_action = ["核对注册日志与后续根设备匹配信息。"]
+next_action = ["区分 SDCC1 读盘、IOMedia 匹配和根卷挂载。"]
 evidence = [{kind="device", reference="docs/hardware.md", revision="6d552c7d2c7eb78be1f9a0e9dc471e7eeb3213fd", command="fastboot boot out/m1721-xnu-ram.img", result="实屏可读到内核数据异常及寄存器，未剥离的 Mach-O 可解析指令位置。"}]

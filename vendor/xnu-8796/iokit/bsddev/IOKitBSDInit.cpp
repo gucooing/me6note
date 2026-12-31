@@ -64,6 +64,8 @@ extern dev_t mdevadd(int devid, uint64_t base, unsigned int size, int phys);
 extern dev_t mdevlookup(int devid);
 extern void mdevremoveall(void);
 extern int mdevgetrange(int devid, uint64_t *base, uint64_t *size);
+extern int m1721_images_start(const void *, uint32_t, const void *, uint32_t);
+extern volatile uint64_t armcpu_timer_interrupts;
 extern void di_root_ramfile(IORegistryEntry * entry);
 extern int IODTGetDefault(const char *key, void *infoAddr, unsigned int infoSize);
 extern boolean_t cpuid_vmm_present(void);
@@ -708,6 +710,22 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 	}
 
 	if ((regEntry = IORegistryEntry::fromPath( "/chosen", gIODTPlane ))) {
+		// Only an explicitly mapped boot touches SDCC1. Keep normal IOMedia
+		// matching and mount semantics even when storage initialization fails.
+		if (mountAttempts == 1) {
+			OSData *os = OSDynamicCast(OSData, regEntry->getProperty("m1721-os-map"));
+			OSData *sys = OSDynamicCast(OSData, regEntry->getProperty("m1721-systemos-map"));
+			if (os && sys) {
+				int error = m1721_images_start(os->getBytesNoCopy(), os->getLength(),
+				    sys->getBytesNoCopy(), sys->getLength());
+				if (!error) {
+					// These immutable tables back both disks until shutdown.
+					os->retain();
+					sys->retain();
+				}
+				IOLog("m1721: disk init=%d, timer IRQs=%llu\n", error, armcpu_timer_interrupts);
+			}
+		}
 		do {
 			di_root_ramfile(regEntry);
 			OSObject* unserializedContainer = NULL;

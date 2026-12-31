@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from check_board import apfs_size
+from root_volumes import apfs_size
 
 
 class VolumeTests(unittest.TestCase):

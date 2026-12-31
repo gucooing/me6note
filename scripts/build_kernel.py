@@ -78,7 +78,8 @@ def main():
         os.environ["KERNEL_BUILD_OBJROOT"] = f"m1721/xnu-{OS['os']['xnu_version']}/{revision[:12]}"
         cli.cmd_build(ctx)
         objects = (ctx.tree / native).with_name("link.filelist").read_text().splitlines()
-        missing = {"start.o", "locore.o", "cswitch.o", "pmap.o", "arm_vm_init.o", "video_console.o"} - {
+        missing = {"start.o", "locore.o", "cswitch.o", "pmap.o", "arm_vm_init.o", "video_console.o",
+                   "m1721_sdcc.o", "m1721_disk.o"} - {
             name.rsplit("/", 1)[-1] for name in objects
         }
         require(not missing, f"missing ARM64 kernel link inputs: {sorted(missing)}")
