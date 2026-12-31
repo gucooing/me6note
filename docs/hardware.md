@@ -42,3 +42,7 @@ CPU 共两个簇，亲和性编号为 0–3 和 0x100–0x103。PSCI 使用 SMC�
 保存在项目外的设备专属救砖材料包含前 54 个分区与两份 GPT。所有 54 个镜像均已与手机端二次读取的哈希比较。另有整个 `mmcblk0` 的在线分块副本，包含 `userdata` 和未分配空间，未采集 RPMB。Android 运行期间可写分区可能变化，不能视作同一时刻的文件系统快照。
 
 正常 Fastboot 和内存启动已验证。尚未验证 TWRP 自身能否启动，也没有尝试 EDL 写回。硬砖恢复取决于设备状态，并需要匹配的加载器和工具。参见 [Qualcomm QDL](https://github.com/qualcomm/qdl)。切勿把本机校准分区、设备树或启动镜像发布到 Git。
+
+## UEFI 实机结果
+
+2026-12-31 已在公开 GitHub Actions 构建并校验 UEFI FD。`fastboot boot` 能接受 m1721 UEFI 测试镜像，但手机没有重新枚举 ADB、Fastboot 或 9008。强制重启后 Android 正常启动，`aboot`、`boot`、`recovery` 哈希保持不变。第二轮加入 DXE 诊断和 MSM8953 APCS watchdog 关闭逻辑后，UEFI 构建成功，但尚未再次执行实机启动。当前结论是入口前或 SEC/PrePi 期间仍缺少可见日志，不能声称 UEFI 已经启动。
