@@ -6,6 +6,8 @@ on:
     paths:
       - .github/workflows/kernel.yml
       - scripts/build_kernel.py
+      - scripts/verify_port.py
+      - board.toml
       - drivers/ArmCpu/**
       - vendor/xnu-8796/**
       - configs/**
@@ -62,17 +64,32 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import os, re
-          logs = [Path(os.environ['RUNNER_TEMP']) / 'm1721.log']
-          logs += list(Path('.local/ref/UniXNU/out').glob('**/logs/*.log'))
+          logs = sorted(Path('.local/ref/UniXNU/out').glob('**/logs/*.log'),
+                        key=lambda p: p.stat().st_mtime_ns, reverse=True)
+          logs.append(Path(os.environ['RUNNER_TEMP']) / 'm1721.log')
+          failure = os.environ['JOB_STATUS'] == 'failure'
+          pattern = re.compile(r'error:|fatal:|requires |No such file|No rule to make|undefined symbol|permission denied|command not found|^ld:|^make.*\*\*\*', re.I)
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
               for p in logs:
                   if not p.is_file():
                       continue
                   lines = p.read_text(errors='replace').splitlines()
-                  errors = [s for s in lines if re.search(r'error:|fatal:|requires |No such file|No rule to make|undefined symbol|Error [1-9]', s, re.I)]
+                  errors = [i for i, s in enumerate(lines) if pattern.search(s)]
+                  if failure and lines:
+                      # Keep the lines around the first failure, including the
+                      # tool's own message before recursive make unwinds.
+                      first = errors[0] if errors else len(lines) - 1
+                      excerpt = lines[max(0, first - 5):first + 9]
+                      excerpt.extend(lines[i] for i in errors[:12] if i >= first + 9)
+                      msg = '\n'.join(line[:350] for line in excerpt).replace(os.environ['GITHUB_WORKSPACE'] + '/', '')
+                      msg = msg.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                      print(f'::error title=XNU {p.name}::{msg}')
+                      failure = False
                   print('###', p.name, file=out)
                   print('```text', file=out)
-                  for line in errors[:15] + lines[-6:]:
+                  for line in [lines[i] for i in errors[:15]] + lines[-6:]:
                       print(line[:400], file=out)
                   print('```', file=out)
           PY
+        env:
+          JOB_STATUS: ${{ job.status }}

@@ -55,6 +55,15 @@ def main():
     env = kernel.version_env(modules, ctx)
     require(env["UNIXNU_XNU_COMMIT"] == revision and env["UNIXNU_XNU_VERSION"] == OS["os"]["xnu_version"],
             "kernel reference and toolchain inputs disagree")
+    native = ctx.board["kernel"].get("prelink", {}).get("kernel")
+    require(native and native.endswith("/mach.development.bcm2837.unstripped"),
+            "missing Darwin 22 native kernel output path")
+    plan = [item["id"] if kind == "component" else item for kind, item in kernel.archive_plan(ctx)]
+    require(ctx.need_config().get("XNU_BUILD_ARCHIVES") and
+            {"ArmDTPlatform", "ArmCpu", "build-corecrypto-14.py --namespace",
+             "build-libpthread-kernel.py"}.issubset(plan), "incomplete kernel archive plan")
+    print("Kernel archives:", ", ".join(plan))
+    print("Native kernel:", native)
     if not args.check_only:
         cli.cmd_build(ctx)
 

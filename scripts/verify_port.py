@@ -45,6 +45,15 @@ def check_vendored_kernel():
     require(marker.read_text(encoding="utf8").strip() == KERNEL_REVISION,
             "vendored XNU revision mismatch")
     require(not (KERNEL / ".git").exists(), "vendor/xnu-8796 must be part of the device repository")
+    # Windows checkouts do not expose POSIX execute bits. UniXNU checks out
+    # this Git tree on the build host, where make invokes these files directly.
+    scripts = ("bsd/sys/make_posix_availability.sh", "bsd/sys/make_symbol_aliasing.sh",
+               "bsd/kern/makesyscalls.sh", "bsd/vfs/vnode_if.sh", "config/newvers.pl",
+               "san/tools/validate_blacklist.sh", "tools/xcrun_cache.sh")
+    entries = run("git", "-C", KERNEL, "ls-files", "--stage", "--", *scripts, capture=True)
+    executable = {line.split("\t", 1)[1] for line in entries.splitlines() if line.startswith("100755 ")}
+    missing = sorted(set(scripts) - executable)
+    require(not missing, f"XNU build tools missing Git execute bits: {missing}")
     flag = "-enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang"
     require(flag not in (KERNEL / "makedefs/MakeInc.def").read_text(encoding="utf8"),
             "vendored XNU still contains the removed clang flag")

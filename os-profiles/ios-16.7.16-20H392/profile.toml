@@ -19,6 +19,10 @@ chip_id = 0x8015
 board_id = 0x02
 fetch = ["DeviceTree", "KernelCache", "OS", "Cryptex1,SystemOS"]
 
+# UniXNU also looks up this output when staging a native-only kernel.
+[kernel.prelink]
+kernel = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped"
+
 [verification]
 ipsw_bytes = 6035280776
 ipsw_sha256 = "601cb23e740dacf8b61271fe02ffd5b3c146b518abb5a6e6b286e5f0475fe43b"
