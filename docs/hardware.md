@@ -45,4 +45,4 @@ CPU 共两个簇，亲和性编号为 0–3 和 0x100–0x103。PSCI 使用 SMC�
 
 ## UEFI 实机结果
 
-2026-12-31 已在公开 GitHub Actions 构建并校验 UEFI FD。`fastboot boot` 能接受 m1721 UEFI 测试镜像，但手机没有重新枚举 ADB、Fastboot 或 9008。强制重启后 Android 正常启动，`aboot`、`boot`、`recovery` 哈希保持不变。第二轮加入 DXE 诊断和 MSM8953 APCS watchdog 关闭逻辑后，UEFI 构建成功，但尚未再次执行实机启动。当前结论是入口前或 SEC/PrePi 期间仍缺少可见日志，不能声称 UEFI 已经启动。
+2026-12-31 已在公开 GitHub Actions 构建并校验 UEFI FD。`fastboot boot` 能接受 m1721 UEFI 测试镜像。实机照片随后显示 `DxeCore.pdb` 和 `UniXNURamDiskDxe.pdb` 的调用栈，说明 SEC、DXE Core 和 RAM-disk 驱动都已经执行。异常为二级页表转换错误，FAR 指向固定的 `0xA70FF000` payload mailbox。修复版已把该页加入保留内存映射并重新构建。首次修复版测试后没有回 Android，屏幕状态待补充确认。强制重启后 Android 正常启动时，`aboot`、`boot`、`recovery` 哈希保持不变。
