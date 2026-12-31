@@ -91,7 +91,7 @@ def patch_watchdog(source):
     require(text.count(marker) == 0, "unexpected IoLib include in SEC")
     require('#include <Library/HobLib.h>\n' in text, "SEC source drift")
     text = text.replace('#include <Library/HobLib.h>\n', '#include <Library/HobLib.h>\n' + marker, 1)
-    needle = 'SecMain (VOID)\n{\n'
+    needle = 'STATIC\nVOID\nSecMain (VOID)\n{\n'
     require(text.count(needle) == 1, "SEC entry drift")
     text = text.replace(needle, '''STATIC VOID
 M1721DisableWatchdog (VOID)
@@ -103,6 +103,8 @@ M1721DisableWatchdog (VOID)
   MmioWrite32 (0x0B017000, 1);
 }
 
+STATIC
+VOID
 SecMain (VOID)
 {
   M1721DisableWatchdog ();
