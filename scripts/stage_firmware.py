@@ -77,7 +77,7 @@ def stage(source, output):
         }
         lines = [line for line in original_lines
                  if "WhyredBootMemoryDxe" not in line and
-                 ("DarwinBoot.inf" not in line or rel != "Include/APRIORI.inc") and
+                 (line not in console_drivers or rel != "Include/APRIORI.inc") and
                  ("UniXNURamDiskDxe" not in line or rel != "Include/DXE.inc") and
                  ("UniXNURamDiskDxe" not in line or rel != "Include/APRIORI.inc") and
                  (line not in console_drivers or rel != "Include/DXE.inc") and
@@ -92,9 +92,19 @@ def stage(source, output):
                 "  INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf",
                 "  INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf",
                 "  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf",
-                "  INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf",
                 "  INF DarwinBootPkg/Driver/DarwinBoot.inf",
                 "  INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf",
+            ])
+        elif rel == "Include/APRIORI.inc":
+            lines.extend([
+                "  INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf",
+                "  INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf",
+                "  INF MdeModulePkg/Universal/PrintDxe/PrintDxe.inf",
+                "  INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf",
+                "  INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf",
+                "  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf",
+                "  INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf",
+                "  INF DarwinBootPkg/Driver/DarwinBoot.inf",
             ])
         require(not any("whyredPkg/" in line for line in lines), "unexpected donor dependency")
         files[rel.replace("whyred", "m1721")] = ("\n".join(lines) + "\n").encode()
