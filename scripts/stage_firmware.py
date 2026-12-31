@@ -144,7 +144,7 @@ M1721PstoreMark (
 }
 
 '''
-    text = text.replace('PublishInitrd (\n', helper + 'PublishInitrd (\n', 1)
+    text = text.replace('STATIC\nVOID\nPublishInitrd (\n', helper + 'STATIC\nVOID\nPublishInitrd (\n', 1)
     needle = '  CONST UINT64 *Mailbox = (CONST UINT64 *)(UINTN)0xA70FF000ULL;\n\n'
     require(text.count(needle) == 1, "mailbox declaration drift")
     text = text.replace(needle, needle +
