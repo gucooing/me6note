@@ -13,12 +13,15 @@
 | 绿色右侧出现白色方块 | XNU 进入 [`start_first_cpu`](../vendor/xnu-8796/osfmk/arm64/m1721_entry.s)，读到视频参数 |
 | `zone_init`、`KDP` 等内核文字 | XNU 已建立早期映射，[文字控制台](../vendor/xnu-8796/osfmk/console/video_console.c)在工作 |
 | `m1721: corecrypto and kernel PRNG registered before IOKit` | 源码构建的 CoreCrypto 已执行启动自检，内核已检查随机数生成器和所需回调 |
+| `m1721: prelinked corecrypto and kernel PRNG registered` | 原包 CoreCrypto 已通过内核注册检查，IOKit 可以开始计算平台 UUID |
 | `IONVRAM.cpp`、`IONVRAMCHRPHandler` | IOKit 已读到设备树并解析内存中的 NVRAM 数据 |
 | `m1721: CPU0 registered, GICv2 enabled` | [ArmCpu](../drivers/ArmCpu/ArmCpu.cpp) 已注册启动核并启用 GICv2。行尾的计数是采样值，单次读数不能证明计时器持续工作 |
 | `SDCC1 eMMC 61071360 sectors` | 控制器已完成初始化，卡的 EXT_CSD 容量和当前访问区域符合本机 |
 | `OS GPT, NXSB and APFS System UUID verified` | XNU 从 eMMC 读回 OS 分区表、容器头和真实系统卷超级块，并核对了对应块的 SHA-256 |
 | `SystemOS NXSB and both disk tails verified` | SystemOS 容器起点和两个文件的末块都可读 |
 | `disk init=0` | 两个只读 BSD 设备已建立。可比较本行与 CPU0 注册时的计时器计数 |
+| `OS registered`、`SystemOS registered` | 两个块设备已调用 `registerService`，仍需检查上层服务 |
+| `m1721: IOMedia`、`m1721: AppleAPFSVolume` | 系统已发布相应的磁盘、分区或卷。只有 System 卷 UUID 符合根匹配条件，才可能继续挂载 |
 | `Waiting on ... IOMedia` 或 `Still waiting for root device` | BSD 正在等待满足条件的根设备。挂载系统卷并执行 `launchd` 后才能确认进入 iOS 用户空间 |
 
 实机已确认 CoreCrypto 自检、CPU0 注册和只读磁盘初始化成功。计时器中断从 1 增至 122。屏幕显示 `/dev/m6os` 和 `/dev/m6systemos` 都已上线，随后等待的 UUID 与原版 APFS System 卷一致。
@@ -41,6 +44,7 @@ llvm-symbolizer --obj=.local/artifacts/m1721/kernel.macho --print-address --pret
 
 - Linux 使用的 FDT 保留手机原始启动参数。XNU 的 ADT 由 [m1721.dts](../dts/m1721.dts) 单独生成。GIC 和 TLMM 的 `AAPL,phandle` 与各自的 `phandle` 必须一致。每个 `interrupt-parent` 应能指向唯一的控制器，`interrupts` 长度须符合该控制器的 `#interrupt-cells`。
 - 独立内核没有预链接的原机扩展。[启动代码](../vendor/xnu-8796/osfmk/kern/startup.c)先运行 `SYSCTL`，然后执行 `PE_init_iokit`，最后才进入 `EARLY_BOOT`。CoreCrypto 在 `SYSCTL` 末尾注册，供 [IOPlatformExpertDevice](../vendor/xnu-8796/iokit/Kernel/IOPlatformExpert.cpp) 根据 `/chosen` 的两个测试标识生成平台 UUID。
+- 预链接内核由 `InitIOKit` 读取扩展清单，加载原包 CoreCrypto。`ConfigureIOKit` 调用前必须已有密码学回调和内核随机数生成器。两种模式都要求完整启动自检。
 - 诊断镜像 `out/m1721-darwin-ram.img` 使用独立的 4 MiB 卷。只有它会通过 Linux 回传 `ro.boot.m6uefi`。首字段 `6d172101` 表示[交接程序](../probe/darwin.S)通过参数检查，后五个字段依次是物理基址、内存长度、ADT 长度、视频地址和计时器频率，均为十六进制。
 
 ## 内存边界
@@ -82,7 +86,7 @@ SDCC1 的 SDHCI 寄存器位于 `0x07824900`，MCI 核心位于 `0x07824000`，�
 
 - [FIEMAP 工具](../scripts/m1721_fiemap.c)以只读方式打开文件和 p55，拒绝空洞、共享块、延迟分配、未写入区段和异常标志。主机检查文件完整覆盖、扇区边界及两个文件之间的重叠。
 - [ADT 映射](../scripts/disk_maps.py)按文件顺序记录逻辑扇区、分区内相对扇区和数量，随后是每 128 KiB 的 SHA-256。末块只计算实际长度。内核先核对整份摘要表，再按需核对每个读取块。
-- [SDCC1](../vendor/xnu-8796/bsd/dev/m1721_sdcc.c)使用轮询 PIO，识别时为 400 kHz，传输为 8 位高速 SDR。仅设置易失的总线宽度和时序。数据读取限制在 p55。[磁盘驱动](../vendor/xnu-8796/bsd/dev/m1721_disk.c)只提供两个只读 BSD 设备。IOStorageFamily、APFS 挂载和用户空间分别需要实机证据。
+- [SDCC1](../vendor/xnu-8796/bsd/dev/m1721_sdcc.c)使用轮询 PIO，识别时为 400 kHz，传输为 8 位高速 SDR。仅设置易失的总线宽度和时序。数据读取限制在 p55。[磁盘驱动](../vendor/xnu-8796/bsd/dev/m1721_disk.c)为 BSD 和 [IOKit 块设备](../drivers/M1721Block/M1721Block.cpp)提供同一个受锁保护的只读接口。加载原包 IOStorageFamily 后，驱动先核对基类、父类和实例大小，再注册两个设备。写入、格式化和解除映射请求均拒绝。
 
 除 `userdata` 外的 54 份分区副本均已核对摘要。临时启动后，`aboot`、`boot`、`recovery` 的 SHA-256 与备份一致。整盘在线分块副本不保证所有可写分区处于同一时刻，未包含 RPMB。未验证分区恢复写入。
 

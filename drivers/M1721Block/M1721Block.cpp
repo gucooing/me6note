@@ -81,13 +81,14 @@ M1721Block::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UInt64 co
 	// The descriptor may be segmented. Keep its callbacks outside the SDCC1
 	// lock and use a private, bounded buffer, even for concurrent requests.
 	const UInt64 bytes = count * M6_SECTOR;
-	const IOByteCount limit = MIN(bytes, (UInt64)M6_CHUNK * M6_SECTOR);
+	constexpr IOByteCount chunkBytes = M6_CHUNK * M6_SECTOR;
+	const IOByteCount limit = bytes < chunkBytes ? bytes : chunkBytes;
 	void *bounce = IOMallocData(limit);
 	if (!bounce) return kIOReturnNoMemory;
 	UInt64 done = 0;
 	IOReturn status = kIOReturnSuccess;
 	while (done < bytes) {
-		const IOByteCount n = MIN(bytes - done, limit);
+		const IOByteCount n = bytes - done < limit ? bytes - done : limit;
 		if (m1721_image_read(index, block * M6_SECTOR + done, bounce, (uint32_t)n)) {
 			status = kIOReturnIOError;
 			break;

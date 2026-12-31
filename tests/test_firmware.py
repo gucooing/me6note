@@ -89,6 +89,26 @@ class FirmwareTests(unittest.TestCase):
         image[1024:1024+len(version)] = version
         struct.pack_into("<I", image, 0x8000, 0x14000001)
         self.assertEqual(pack.validate_kernel(image), pc)
+        with self.assertRaisesRegex(ValueError, "original corecrypto"):
+            pack.validate_kernel(image, storage_input=True)
+
+        # A raw storage build has no linked original provider yet. The host
+        # linker may consume it but the regular RAM packer must refuse it.
+        storage = image.copy()
+        snames = (*names[:3], b"_m1721_require_default_post", b"_m1721_require_crypto",
+                  b"_m1721_image_read")
+        strings = b"\0" + b"\0".join(snames) + b"\0"
+        self.assertLessEqual(len(strings), 0x80)
+        storage[0xc060:0xc060+len(strings)] = strings
+        struct.pack_into("<6I", storage, symtab, 2, 24, 0xc000, len(snames), 0xc060, len(strings))
+        for i, name in enumerate(snames):
+            struct.pack_into("<IBBHQ", storage, 0xc000 + i*16, strings.index(name), 0x0f, 1, 0, pc+i*4)
+        self.assertEqual(pack.validate_kernel(storage, storage_input=True), pc)
+        with self.assertRaisesRegex(ValueError, "standalone corecrypto"):
+            pack.validate_kernel(storage)
+        struct.pack_into("<I", storage, 0xc0e0, 16)
+        with self.assertRaisesRegex(ValueError, "SYSCTL"):
+            pack.validate_kernel(storage, storage_input=True)
         for offset, value in ((8, 2), (12, 12), (20, 8), (36, 73), (80, len(image)+1),
                               (32+144+60, 1), (thread+8, 0), (thread+12, 67), (thread+272, 3),
                               (symtab+12, 100), (0xc010, 0), (0x8000, 0x14000002), (0x8000, 0),
