@@ -15,7 +15,13 @@
 | `m1721: corecrypto and kernel PRNG registered before IOKit` | 源码构建的 CoreCrypto 已执行启动自检，内核已检查随机数生成器和所需回调 |
 | `IONVRAM.cpp`、`IONVRAMCHRPHandler` | IOKit 已读到设备树并解析内存中的 NVRAM 数据 |
 | `m1721: CPU0 registered, GICv2 enabled` | [ArmCpu](../drivers/ArmCpu/ArmCpu.cpp) 已注册启动核并启用 GICv2。行尾的计数是采样值，单次读数不能证明计时器持续工作 |
-| `Still waiting for root device` | 内核正在等待根设备。还需要挂载系统卷并执行 `launchd` 才能进入 iOS 用户空间 |
+| `SDCC1 eMMC 61071360 sectors` | 控制器已完成初始化，卡的 EXT_CSD 容量和当前访问区域符合本机 |
+| `OS GPT, NXSB and APFS System UUID verified` | XNU 从 eMMC 读回 OS 分区表、容器头和真实系统卷超级块，并核对了对应块的 SHA-256 |
+| `SystemOS NXSB and both disk tails verified` | SystemOS 容器起点和两个文件的末块都可读 |
+| `disk init=0` | 两个只读 BSD 设备已建立。可比较本行与 CPU0 注册时的计时器计数 |
+| `Waiting on ... IOMedia` 或 `Still waiting for root device` | BSD 正在等待满足条件的根设备。挂载系统卷并执行 `launchd` 后才能确认进入 iOS 用户空间 |
+
+实屏已确认 CoreCrypto 自检通过、MAC Framework 初始化、CPU0 注册、`timer IRQs=1` 和 BSD 等待根设备。若匹配条件包含 `Apple_HFS`，说明内核用了默认条件，应检查此次加载的 ADT 中是否有有效的 `/chosen/root-matching`。SDCC1 各行是读盘成功的判据，需单独核对。
 
 ### 定位内核异常
 
@@ -63,14 +69,18 @@ Android v0 镜像头使用基址 `0x80000000` 和 2048 字节分页，运行地�
 
 SDCC1 的 SDHCI 寄存器位于 `0x07824900`，MCI 核心位于 `0x07824000`，总线宽度为 8 位。eMMC 共 61,071,360 个 512 字节扇区。GPT 有 55 个分区，`boot` 为 p21、32 MiB，`recovery` 为 p22、64 MiB。Fastboot 的下载上限不能用作分区大小。固件只暴露只读内存卷，项目未配置 eMMC 写入。
 
-[原包检查](../scripts/check_board.py)依据 D20AP 的恢复清单定位文件，读取 APFS 容器头并核对长度。下表是 iOS 16.7.16（20H392）对应的容器大小，和手机分区位置无关。
+[原包检查](../scripts/check_board.py)按 D20AP 恢复清单定位文件。[磁盘解析器](../scripts/root_volumes.py)沿容器对象映射找到活动卷，核对事务号、对象 ID 和 System 角色。根匹配使用卷 UUID `CA538815-24C1-4EB7-9295-4D7B0F5BB9EE`。下表中的 LBA 相对于各自的镜像。
 
 | 清单项 | 容器位置 | 4096 字节块数 | 容量 |
 | --- | --- | --- | --- |
-| `OS` | UDIF 内的 `Apple_APFS` 分区，不计外层 GPT | 1,339,904 | 5,234 MiB |
+| `OS` | UDIF 展开后的 GPT 磁盘，从 LBA 34 开始 | 1,339,904 | 5,234 MiB |
 | `Cryptex1,SystemOS` | 镜像起点 | 669,696 | 2,616 MiB |
 
-两者共需 7,850 MiB 的存储空间。内核还需要能访问这些数据的块设备及文件系统驱动。读取容器头只验证磁盘布局，不能证明 XNU 已挂载根卷。
+两份文件合计 8,231,355,904 字节，包括 OS 的主备 GPT。内置存储 p55 从 LBA 12,189,696 开始，长 48,881,631 个扇区。文件位于 Android 的 ext4 上。每次重启前先运行[映射工具](../scripts/map_storage.py)，避免复用已移动的文件位置。
+
+- [FIEMAP 工具](../scripts/m1721_fiemap.c)以只读方式打开文件和 p55，拒绝空洞、共享块、延迟分配、未写入区段和异常标志。主机检查文件完整覆盖、扇区边界及两个文件之间的重叠。
+- [ADT 映射](../scripts/disk_maps.py)按文件顺序记录逻辑扇区、分区内相对扇区和数量，随后是每 128 KiB 的 SHA-256。末块只计算实际长度。内核先核对整份摘要表，再按需核对每个读取块。
+- [SDCC1](../vendor/xnu-8796/bsd/dev/m1721_sdcc.c)使用轮询 PIO，识别时为 400 kHz，传输为 8 位高速 SDR。仅设置易失的总线宽度和时序。数据读取限制在 p55。[磁盘驱动](../vendor/xnu-8796/bsd/dev/m1721_disk.c)只提供两个只读 BSD 设备。IOStorageFamily、APFS 挂载和用户空间分别需要实机证据。
 
 除 `userdata` 外的 54 份分区副本均已核对摘要。临时启动后，`aboot`、`boot`、`recovery` 的 SHA-256 与备份一致。整盘在线分块副本不保证所有可写分区处于同一时刻，未包含 RPMB。未验证分区恢复写入。
 

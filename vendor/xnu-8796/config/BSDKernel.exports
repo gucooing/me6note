@@ -673,6 +673,7 @@ _vfs_fsremove
 _vfs_get_notify_attributes
 _vfs_getnewfsid
 _vfs_getvfs
+_vfs_getvfs_with_vfsops
 _vfs_init_io_attributes
 _vfs_ioattr
 _vfs_isforce

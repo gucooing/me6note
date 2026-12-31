@@ -1951,6 +1951,19 @@ vfs_getvfs_locked(fsid_t *fsid)
 	return mount_list_lookupby_fsid(fsid, 1, 0);
 }
 
+/* D20AP 20H392 APFS uses the VFS interface published in XNU 10063. */
+mount_t
+vfs_getvfs_with_vfsops(fsid_t *fsid, const struct vfsops *ops)
+{
+	mount_list_lock();
+	mount_t mp = vfs_getvfs_locked(fsid);
+	if (mp && mp->mnt_op != ops) {
+		mp = NULL;
+	}
+	mount_list_unlock();
+	return mp;
+}
+
 struct mount *
 vfs_getvfs_by_mntonname(char *path)
 {

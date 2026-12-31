@@ -1280,6 +1280,9 @@ void    vfs_getnewfsid(struct mount *mp);
  */
 mount_t vfs_getvfs(fsid_t *fsid);
 
+/* Same lifetime as vfs_getvfs. Require the expected filesystem operations. */
+mount_t vfs_getvfs_with_vfsops(fsid_t *fsid, const struct vfsops *ops);
+
 /*!
  *  @function vfs_mountedon
  *  @abstract Check whether a given block device has a filesystem mounted on it.

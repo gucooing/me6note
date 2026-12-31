@@ -13,6 +13,7 @@ import zipfile
 import zlib
 
 from root_volumes import check_system_volumes, require
+from disk_maps import check_disk_properties
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = tomllib.loads((ROOT / "board.toml").read_text(encoding="utf8"))
@@ -121,6 +122,7 @@ def check_handoff(hw, adt, fdt):
     require(adt[top]["compatible"].startswith(b"D20AP\0"), "wrong device class")
     chosen = adt[top + "/chosen"]
     check_root_match(chosen)
+    check_disk_properties(chosen, OS["verification"])
     require(chosen.get("unique-chip-id") == struct.pack("<Q", 1) and
             chosen.get("chip-id") == struct.pack("<I", OS["ipsw"]["chip_id"]),
             "expected the test identity for IOKit platform UUID generation")
