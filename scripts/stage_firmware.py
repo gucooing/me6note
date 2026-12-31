@@ -67,6 +67,7 @@ def stage(source, output):
         # No Xiaomi-specific DXE and no dynamic DRAM additions before map validation.
         lines = [line for line in text.splitlines()
                  if "WhyredBootMemoryDxe" not in line and
+                 ("UniXNURamDiskDxe" not in line or rel != "Include/DXE.inc") and
                  not (line.lstrip().startswith("#") and "whyred" in line.lower())]
         if rel == "Include/DXE.inc":
             lines.append("  INF m1721Pkg/Drivers/M1721ProbeDxe/M1721ProbeDxe.inf")
@@ -113,6 +114,51 @@ SecMain (VOID)
     path.write_text(text, encoding="utf8", newline="\n")
 
 
+def patch_ramdisk_pstore():
+    """Leave a crash checkpoint in the m1721 ramoops page before mailbox access."""
+    source = BASE / "package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c"
+    inf = BASE / "package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf"
+    text = source.read_text(encoding="utf8")
+    if "M1721PstoreMark" in text:
+        return
+    require('#include <Library/BaseMemoryLib.h>\n' in text and 'PublishInitrd (\n' in text,
+            "UniXNURamDiskDxe source drift")
+    text = text.replace('#include <Library/BaseMemoryLib.h>\n',
+                        '#include <Library/BaseMemoryLib.h>\n#include <Library/CacheMaintenanceLib.h>\n', 1)
+    helper = '''
+STATIC VOID
+M1721PstoreMark (
+  IN UINT32 Stage,
+  IN UINT64 Value0,
+  IN UINT64 Value1
+  )
+{
+  volatile UINT64 *Record = (volatile UINT64 *)(UINTN)0x9FF00000ULL;
+  Record[0] = 0x4D31373255454649ULL; // M172UEFI
+  Record[1] = Stage;
+  Record[2] = Value0;
+  Record[3] = Value1;
+  Record[4] = 0xA70FF000ULL;
+  Record[5] = 0;
+  WriteBackInvalidateDataCacheRange ((VOID *)Record, 64);
+}
+
+'''
+    text = text.replace('PublishInitrd (\n', helper + 'PublishInitrd (\n', 1)
+    needle = '  CONST UINT64 *Mailbox = (CONST UINT64 *)(UINTN)0xA70FF000ULL;\n\n'
+    require(text.count(needle) == 1, "mailbox declaration drift")
+    text = text.replace(needle, needle +
+                        '  M1721PstoreMark (0x10, (UINT64)(UINTN)Fdt, (UINT64)(UINTN)Mailbox);\n\n', 1)
+    marker = '    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: using embedded payload mailbox 0x%lx-0x%lx\\n", Start, End));\n'
+    require(text.count(marker) == 1, "mailbox logging drift")
+    text = text.replace(marker, marker + '    M1721PstoreMark (0x11, Start, End);\n', 1)
+    source.write_text(text, encoding="utf8", newline="\n")
+    inf_text = inf.read_text(encoding="utf8")
+    require('  CacheMaintenanceLib\n' not in inf_text, "unexpected cache library entry")
+    inf.write_text(inf_text.replace('  BaseMemoryLib\n', '  BaseMemoryLib\n  CacheMaintenanceLib\n', 1),
+                   encoding="utf8", newline="\n")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fetch", action="store_true")
@@ -125,4 +171,5 @@ if __name__ == "__main__":
         head = subprocess.check_output(["git", "-C", UEFI, "rev-parse", "HEAD"], text=True).strip()
         require(head == REVISION, "wrong UEFI revision")
         patch_watchdog(UEFI)
+        patch_ramdisk_pstore()
         stage(UEFI, UEFI)
