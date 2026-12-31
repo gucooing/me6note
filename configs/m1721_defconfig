@@ -1,5 +1,7 @@
 # 4 KiB pages on Cortex-A53. No UFS, GPU or write-capable storage driver.
 CONFIG_XNU_ARM64_16K_PAGES=n
+# Match the existing native provider configuration used by the Darwin 22 port.
+CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
 CONFIG_XNU_NATIVE_PAN=n
 CONFIG_XNU_ARMVIRT_PLATFORM=n
 CONFIG_XNU_ARM_DT_PLATFORM=y

@@ -1,0 +1,55 @@
+name: m1721 UEFI compile
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/firmware.yml
+      - firmware/**
+      - scripts/stage_firmware.py
+      - board.toml
+      - dts/**
+
+permissions:
+  contents: read
+
+jobs:
+  uefi:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends device-tree-compiler uuid-dev nasm iasl llvm-18 clang-18 lld-18
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --no-cache-dir --only-binary=:all: ziglang==0.15.1
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          .venv/bin/python -c 'import pathlib, ziglang; print(pathlib.Path(ziglang.__file__).parent)' >> "$GITHUB_PATH"
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+      - name: Stage m1721 platform and check memory map
+        run: |
+          python3 scripts/verify_port.py --fetch
+          python3 scripts/stage_firmware.py --fetch
+      - name: Compile UEFI with UniXNU and DarwinBoot
+        run: |
+          base="$PWD/.local/ref/UniXNU"
+          fw="$PWD/.local/ref/uefi-whyred"
+          python3 "$base/unixnu" build firmware -D "$PWD" -j 3 --uefi "$fw" \
+            --clang-bin /usr/lib/llvm-18/bin \
+            --local-module "soc:msm8953=$PWD/.local/ref/UniXNU-msm8953-common" \
+            --local-module "driver:ArmCpu=$PWD/out/drivers/ArmCpu"
+          sha256sum "$fw/Build/m1721Pkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+      - name: Report EDK II errors
+        if: failure()
+        run: |
+          find .local/ref/UniXNU/out -path '*/logs/*.log' -type f -print0 | while IFS= read -r -d '' log; do
+            echo "### $(basename "$log")" >> "$GITHUB_STEP_SUMMARY"
+            grep -i -E -C2 'error |error:|failed|not found|No such file' "$log" | cut -c1-400 | tail -40 >> "$GITHUB_STEP_SUMMARY" || true
+          done

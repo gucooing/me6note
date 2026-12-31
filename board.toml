@@ -25,6 +25,15 @@ source = "device:dts/m1721.dts"
 
 [firmware]
 config = "m1721"
+dsc = "Platforms/Meizu/m1721Pkg/m1721.dsc"
+fd = "Build/m1721Pkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+submodules = ["Common/Mu", "Common/Mu_OEM_Sample", "Silicium-ACPI", "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl"]
+packages = [
+    "{uefi}", "{uefi}/Platforms/Meizu", "{tree}/package", "{tree}/drivers/DarwinBoot",
+    "{edk2}", "{uefi}/Common/Mu", "{uefi}/Common/Mu_OEM_Sample",
+    "{uefi}/Silicon/Qualcomm", "{uefi}/Silicon/Silicium", "{uefi}/Silicium-ACPI",
+    "{uefi}/Silicium-ACPI/Silicon/Qualcomm",
+]
 
 [bootimg.image]
 # Header values read from this phone. They are not runtime addresses.
