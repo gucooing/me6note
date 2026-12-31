@@ -223,6 +223,44 @@ def boot_dtb(raw):
     return tail
 
 
+def apfs_size(header, extent):
+    """Match the APFS superblock to the container, excluding any outer GPT."""
+    require(len(header) >= 48 and header[32:36] == b"NXSB", "missing APFS container header")
+    block, count = struct.unpack_from("<IQ", header, 36)
+    require(block == 4096 and count > 0 and block * count == extent, "APFS extent mismatch")
+    return extent
+
+
+def check_system_volumes(archive, files):
+    """Read the two 20H392 container headers directly from the verified IPSW."""
+    import lzfse
+    # OS is a UDIF with an Apple_APFS partition. Its first chunk is LZFSE.
+    with archive.open(files["OS"]) as disk:
+        end = disk.seek(-512, 2)
+        trailer = disk.read(512)
+        require(trailer[:4] == b"koly", "missing OS UDIF trailer")
+        offset, size = struct.unpack_from(">QQ", trailer, 216)
+        require(0 < size <= 16 << 20 and offset + size <= end, "invalid UDIF block list")
+        disk.seek(offset)
+        chunks = plistlib.loads(disk.read(size))["resource-fork"]["blkx"]
+        part, = [item["Data"] for item in chunks if item["Name"] == "Apple_APFS"]
+        require(part[:4] == b"mish" and len(part) >= 244, "invalid APFS partition map")
+        sectors, base = struct.unpack_from(">QQ", part, 16)
+        kind, start, length, at, stored = struct.unpack_from(">I4x4Q", part, 204)
+        at += base + struct.unpack_from(">Q", trailer, 24)[0]
+        require(kind == 0x80000007 and start == 0 and 0 < length <= sectors and
+                stored > 0 and at + stored <= offset, "unexpected first OS chunk")
+        disk.seek(at)
+        chunk = lzfse.decompress(disk.read(stored))
+        require(len(chunk) == length * 512, "incorrect first OS chunk length")
+        system = apfs_size(chunk, sectors * 512)
+    # SystemOS starts with the APFS container itself.
+    target = archive.getinfo(files["Cryptex1,SystemOS"])
+    with archive.open(target) as disk:
+        cryptex = apfs_size(disk.read(4096), target.file_size)
+    print(f"OK  APFS containers: OS {system >> 20} MiB, SystemOS {cryptex >> 20} MiB")
+
+
 def check_ipsw(path, adt, compare_apple):
     spec, verify = OS["ipsw"], OS["verification"]
     require(path.stat().st_size == verify["ipsw_bytes"], "wrong IPSW length")
@@ -257,6 +295,7 @@ def check_ipsw(path, adt, compare_apple):
                         a, b = adt[key][field], stock[key][field]
                         require(a.startswith(b) if field == "compatible" else a == b, key + "/" + field)
             print("OK  D20AP model, product and button properties match Apple DT")
+            check_system_volumes(archive, files)
     print("OK  verified iPhone10,1 16.7.16 (20H392) IPSW and manifest")
 
 

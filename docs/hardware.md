@@ -2,42 +2,38 @@
 
 适用范围为 3 GiB / 32 GB 版魅蓝 Note 6，TCL HX8399C 屏幕，FocalTech 触控。其他内存容量、换屏机和不同触控批次需要重新核对地址与驱动绑定。下文的地址区间均包含起点，不包含终点。
 
-## 如何判断启动到了哪一步
+## 识别实机启动阶段
 
-### 交接镜像
+原生镜像为 `out/m1721-xnu-ram.img`。LK 解压后运行 [M6NATIVE 入口](../firmware/entry.S)，UEFI 通过 [DarwinBoot](../drivers/DarwinBoot/DarwinBootPkg/Driver/M1721Boot.c) 读取 `KERNEL` 与 `KERNEL.ADT`。Android 的 ADB 在这条路径上不可用。请以屏幕输出为准，后续清屏可能覆盖早期标记。
 
-`out/m1721-darwin-ram.img` 的执行顺序为 LK → [入口汇编](../firmware/entry.S) → UEFI → [DarwinBoot](../drivers/DarwinBoot/DarwinBootPkg/Driver/M1721Boot.c) → [Mach-O 交接程序](../probe/darwin.S) → Linux → Android。使用 `fastboot boot` 临时加载，Android 返回后读取结果。
+| 实机信号 | 能确认的步骤 |
+| --- | --- |
+| 左上角有 1 至 4 条品红色横条 | 固件启动失败。按横条数依次检查内存盘、FAT、加载协议、载荷加载 |
+| 右下角绿色方块 | [固件交接入口](../drivers/DarwinBoot/DarwinBootPkg/Driver/Entry.S)即将关闭 MMU |
+| 绿色右侧出现白色方块 | XNU 进入 [`start_first_cpu`](../vendor/xnu-8796/osfmk/arm64/m1721_entry.s)，读到视频参数 |
+| `zone_init`、`KDP` 等内核文字 | XNU 已建立早期映射，[文字控制台](../vendor/xnu-8796/osfmk/console/video_console.c)在工作 |
+| `m1721: corecrypto and kernel PRNG registered before IOKit` | 源码构建的 CoreCrypto 已执行启动自检，内核已检查随机数生成器和所需回调 |
+| `IONVRAM.cpp`、`IONVRAMCHRPHandler` | IOKit 已读到设备树并解析内存中的 NVRAM 数据 |
+| `m1721: CPU0 registered, GICv2 enabled` | [ArmCpu](../drivers/ArmCpu/ArmCpu.cpp) 已注册启动核并启用 GICv2。行尾的计数是采样值，单次读数不能证明计时器持续工作 |
+| `Still waiting for root device` | 内核正在等待根设备。还需要挂载系统卷并执行 `launchd` 才能进入 iOS 用户空间 |
+
+### 定位内核异常
+
+保留屏幕上第一行异常、末尾寄存器和这次运行的未剥离 `kernel.macho`。`MACH Reboot` 表示内核请求重启。若画面停留，长按电源键返回 Android。
+
+DarwinBoot 采用内核的链接虚拟基址。在安装了 LLVM 的电脑上，将 `$pc` 换成屏幕上的完整十六进制地址。若 `lr` 是 ARM64 函数调用的返回地址，将 `$call` 换成 `lr - 4` 的十六进制结果。
 
 ```sh
-adb shell getprop ro.boot.m6uefi
-adb shell getprop sys.boot_completed
+llvm-symbolizer --obj=.local/artifacts/m1721/kernel.macho --print-address --pretty-print "$pc" "$call"
 ```
 
-本机验证值为 `6d172101-a9004000-10000000-00003a74-90600000-0124f800`，Android 启动完成值为 `1`。各字段按十六进制读取。
+第一行对应故障函数，第二行对应调用者。即使没有源文件行号，也可以结合 `esr` 和 `far` 查明异常类别及访存地址。必须使用同一次构建的符号表，重新链接后地址会变化。
 
-| 字段 | 本机值 | 判据 |
-| --- | --- | --- |
-| 状态 | `6d172101` | 交接程序已执行并通过启动参数检查。`6d000001` 至 `6d000005` 依次表示执行环境、参数地址、ABI、设备树或视频参数异常 |
-| 物理基址 | `a9004000` | DarwinBoot 在独立内存池中分配的地址，按本次结果读取 |
-| 内存大小 | `10000000` | 交给载荷的连续窗口为 256 MiB |
-| ADT 长度 | `00003a74` | 14,964 字节，随设备树内容变化 |
-| 视频地址 | `90600000` | 32 位缓冲区 |
-| 计时器 | `0124f800` | 19,200,000 Hz |
+## 设备树与初始化顺序
 
-若状态最高字节为 `01`、`02`、`03` 或 `04`，分别检查内存盘、FAT 文件系统、加载协议或载荷加载。低 24 位是 EFI 返回值。USB 断开、出现开机画面或 ADB 没有返回都不足以确定执行位置。
-
-### 原生内核镜像
-
-`out/m1721-xnu-ram.img` 使用独立的 `M6NATIVE` 入口，没有 Linux 回跳路径。以下信号来自代码和主机验证，尚未在本机用真实内核确认。
-
-| 可见信号 | 产生位置 | 能确认的范围 |
-| --- | --- | --- |
-| 左上角 1 至 4 条品红色横条 | [入口汇编](../firmware/entry.S) | 固件返回了错误，横条数对应上述 EFI 阶段。程序停止，需手动重启 |
-| 右下角绿色方块 | [DarwinEnter](../drivers/DarwinBoot/DarwinBootPkg/Driver/Entry.S) | 固件即将关闭 MMU 并交接 |
-| 绿色方块右侧的白色方块 | [XNU 启动核入口](../vendor/xnu-8796/osfmk/arm64/m1721_entry.s) | XNU 已进入 `start_first_cpu`，可读启动参数。尚不能证明中断、根卷或用户空间正常 |
-| 内核文字 | [XNU 视频控制台](../vendor/xnu-8796/osfmk/console/video_console.c) | 内核已映射两块缓冲区并打开文字控制台。清屏会覆盖之前的方块 |
-
-内核继续启动需要独立证据。检查 CPU0 的计时器中断是否持续增长、系统卷能否挂载、`launchd` 能否启动，最后用 SpringBoard 可见画面和触控响应验证交互。
+- Linux 使用的 FDT 保留手机原始启动参数。XNU 的 ADT 由 [m1721.dts](../dts/m1721.dts) 单独生成。GIC 和 TLMM 的 `AAPL,phandle` 与各自的 `phandle` 必须一致。每个 `interrupt-parent` 应能指向唯一的控制器，`interrupts` 长度须符合该控制器的 `#interrupt-cells`。
+- 独立内核没有预链接的原机扩展。[启动代码](../vendor/xnu-8796/osfmk/kern/startup.c)先运行 `SYSCTL`，然后执行 `PE_init_iokit`，最后才进入 `EARLY_BOOT`。CoreCrypto 在 `SYSCTL` 末尾注册，供 [IOPlatformExpertDevice](../vendor/xnu-8796/iokit/Kernel/IOPlatformExpert.cpp) 根据 `/chosen` 的两个测试标识生成平台 UUID。
+- 诊断镜像 `out/m1721-darwin-ram.img` 使用独立的 4 MiB 卷。只有它会通过 Linux 回传 `ro.boot.m6uefi`。首字段 `6d172101` 表示[交接程序](../probe/darwin.S)通过参数检查，后五个字段依次是物理基址、内存长度、ADT 长度、视频地址和计时器频率，均为十六进制。
 
 ## 内存边界
 
@@ -65,7 +61,16 @@ Android v0 镜像头使用基址 `0x80000000` 和 2048 字节分页，运行地�
 
 ## 存储和恢复范围
 
-SDCC1 控制器位于 `0x07824900`。eMMC 共 61,071,360 个 512 字节扇区。GPT 有 55 个分区，`boot` 为 p21、32 MiB，`recovery` 为 p22、64 MiB。Fastboot 的下载上限不能用作分区大小。固件只暴露只读内存卷，项目未配置 eMMC 写入。
+SDCC1 的 SDHCI 寄存器位于 `0x07824900`，MCI 核心位于 `0x07824000`，总线宽度为 8 位。eMMC 共 61,071,360 个 512 字节扇区。GPT 有 55 个分区，`boot` 为 p21、32 MiB，`recovery` 为 p22、64 MiB。Fastboot 的下载上限不能用作分区大小。固件只暴露只读内存卷，项目未配置 eMMC 写入。
+
+[原包检查](../scripts/check_board.py)依据 D20AP 的恢复清单定位文件，读取 APFS 容器头并核对长度。下表是 iOS 16.7.16（20H392）对应的容器大小，和手机分区位置无关。
+
+| 清单项 | 容器位置 | 4096 字节块数 | 容量 |
+| --- | --- | --- | --- |
+| `OS` | UDIF 内的 `Apple_APFS` 分区，不计外层 GPT | 1,339,904 | 5,234 MiB |
+| `Cryptex1,SystemOS` | 镜像起点 | 669,696 | 2,616 MiB |
+
+两者共需 7,850 MiB 的存储空间。内核还需要能访问这些数据的块设备及文件系统驱动。读取容器头只验证磁盘布局，不能证明 XNU 已挂载根卷。
 
 除 `userdata` 外的 54 份分区副本均已核对摘要。临时启动后，`aboot`、`boot`、`recovery` 的 SHA-256 与备份一致。整盘在线分块副本不保证所有可写分区处于同一时刻，未包含 RPMB。未验证分区恢复写入。
 

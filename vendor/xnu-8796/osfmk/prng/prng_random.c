@@ -42,10 +42,10 @@
 #include <corecrypto/ccsha2.h>
 
 #if defined(XNU_SOURCE_CORECRYPTO14)
+#include <kern/misc_protos.h>
 #include <kern/startup.h>
 #include <libkern/crypto/crypto_internal.h>
 #include <libkern/kernel_mach_header.h>
-#include <libkern/libkern.h>
 #include <mach/kmod.h>
 #endif
 
@@ -445,13 +445,14 @@ source_corecrypto14_bootstrap(void)
 		.name = "source-corecrypto14",
 		.version = "14.0",
 	};
+	kern_return_t status;
 	uint32_t mode = 0;
 
 	if (PE_parse_boot_argn("fips_mode", &mode, sizeof(mode)) && mode != 0) {
 		panic("source corecrypto requires the full default POST");
 	}
 	info.address = (vm_address_t)&_mh_execute_header;
-	kern_return_t status = corecrypto_kext_start(&info, NULL);
+	status = corecrypto_kext_start(&info, NULL);
 	if (status != KERN_SUCCESS || !prng_ready || !g_crypto_funcs ||
 	    !g_crypto_funcs->ccsha1_di || !g_crypto_funcs->ccdigest_init_fn ||
 	    !g_crypto_funcs->ccdigest_update_fn || !g_crypto_funcs->random_kmem_ctx_size_fn ||
