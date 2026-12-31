@@ -79,7 +79,9 @@ def stage(source, output):
         }
         lines = [line for line in original_lines
                  if "WhyredBootMemoryDxe" not in line and
+                 ("DarwinBoot.inf" not in line or rel != "Include/APRIORI.inc") and
                  ("UniXNURamDiskDxe" not in line or rel != "Include/DXE.inc") and
+                 ("UniXNURamDiskDxe" not in line or rel != "Include/APRIORI.inc") and
                  (line not in console_drivers or rel != "Include/DXE.inc") and
                  not (line.lstrip().startswith("#") and "whyred" in line.lower())]
         if rel == "Include/DXE.inc":
