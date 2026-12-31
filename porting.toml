@@ -164,13 +164,13 @@ evidence = []
 id = "packaging"
 status = "implemented"
 components = ["XnuPrelink"]
-paths = ["patches/**", "scripts/ram_probe.py", "scripts/handoff.py", "scripts/verify_port.py"]
+paths = ["vendor/xnu-8796/**", "scripts/ram_probe.py", "scripts/handoff.py", "scripts/verify_port.py"]
 inputs = ["This unit's v0 boot image, Android kernel and ramdisk, plus a separate D20AP IPSW."]
 configuration = ["Local artifacts under out. No persistent install recipe."]
 procedure = ["Validate the original image, compile the wrapper and emulate it before packaging."]
 findings = ["Both the stock and prefixed Linux images boot through Fastboot."]
 completion = ["A reproducible full UniXNU image and matching iOS kernel set."]
-limits = ["Linux probe packaging only. The initial nine patches do not implement prelink."]
+limits = ["Linux probe packaging only. The vendored XNU source does not implement prelink."]
 next_action = ["Build a firmware-only test before integrating the prelinked kernel."]
 evidence = [{kind="source", reference="scripts/handoff.py", result="Build and emulation code for the Linux control."}]
 

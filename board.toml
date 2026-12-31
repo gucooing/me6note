@@ -17,8 +17,8 @@ include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot",
 [kernel]
 defconfig = "m1721_defconfig"
 config_fragments = ["arch:configs/common.config", "soc:configs/msm8953.config"]
-# Initial platform and compile patches only. Keep the generic iPadOS list out.
-patch_series = ["soc:patches/xnu/series", "device:patches/xnu/series"]
+# XNU platform changes are already present in vendor/xnu-8796.
+patch_series = []
 
 [device_tree]
 source = "device:dts/m1721.dts"

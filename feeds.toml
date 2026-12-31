@@ -7,6 +7,7 @@ commit = "4fcd7b2afff3dfad095abb2c8b3aa0f1d04f038e"
 [[source]]
 name = "xnu"
 kind = "refer"
+local = "vendor/xnu-8796"
 git = "https://github.com/apple-oss-distributions/xnu.git"
 ref = "xnu-8796.141.3"
 commit = "1b191cb58250d0705d8a51287127505aa4bc0789"

@@ -7,7 +7,7 @@ on:
       - .github/workflows/kernel.yml
       - scripts/stage_armcpu.py
       - cpu/**
-      - patches/xnu/**
+      - vendor/xnu-8796/**
       - configs/**
       - feeds.toml
       - os-profiles/**
@@ -42,7 +42,7 @@ jobs:
           if ! command -v unifdef >/dev/null; then echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"; fi
           python3 -m pip install --no-cache-dir --only-binary=:all: ziglang==0.15.1
           python3 -c 'import pathlib, ziglang; print(pathlib.Path(ziglang.__file__).parent)' >> "$GITHUB_PATH"
-      - name: Resolve pinned sources and check the 8796 patch series
+      - name: Resolve pinned sources and check the vendored 8796 source
         run: python3 scripts/verify_port.py --fetch
       - name: Compile XNU and staged ArmCpu without IPSW input
         shell: bash

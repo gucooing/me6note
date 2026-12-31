@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import tomllib
 
 from check_board import ROOT, OS, require
@@ -14,7 +13,8 @@ from stage_armcpu import ARMCPU, DAISY
 REF = ROOT / ".local/ref"
 BASE = REF / "UniXNU"
 SOC = REF / "UniXNU-msm8953-common"
-KERNEL = REF / "xnu-8796"
+KERNEL = ROOT / "vendor/xnu-8796"
+KERNEL_REVISION = "1b191cb58250d0705d8a51287127505aa4bc0789"
 UNIXNU = "061e9f2b7545d7fbe5771ced7fb11b8daef902b6"
 PY = [sys.executable, "-X", "utf8"]
 
@@ -41,21 +41,25 @@ def fetch(repo, remote, revision):
         require(head.stdout.strip() == revision, f"{repo} already has a different checkout")
 
 
-def check_patches(status):
-    # A temporary index keeps the clean XNU repository and working files unchanged.
-    expected = OS["os"]["xnu_revision"]
-    with TemporaryDirectory(dir=ROOT / "out") as tmp:
-        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
-        cmd = ["git", "-C", KERNEL]
-        run(*cmd, "read-tree", expected, env=env)
-        patches = status["patch_order"]
-        require(len(patches) == 9, "unexpected patch plan")
-        for patch in patches:
-            run(*cmd, "apply", "--cached", patch, env=env)
-        changes = run(*cmd, "diff", "--cached", "--name-only", expected, env=env, capture=True)
-        require("osfmk/arm64/start.s" in changes and "makedefs/MakeInc.kernel" in changes,
-                "expected boot and link changes")
-        print(f"OK  {len(patches)} patches applied in order, {len(changes.splitlines())} source files")
+def prepare_vendored_kernel():
+    require(KERNEL.is_dir(), f"missing vendored XNU source: {KERNEL}")
+    marker = KERNEL / ".unixnu-revision"
+    require(marker.read_text(encoding="utf8").strip() == KERNEL_REVISION,
+            "vendored XNU revision mismatch")
+    # UniXNU prepares a private working tree with git. Create a transient repository
+    # around the tracked source so CI and local builds use the same code path.
+    if not (KERNEL / ".git").is_dir():
+        run("git", "init", "-q", KERNEL)
+        run("git", "-C", KERNEL, "config", "user.name", "me6note build")
+        run("git", "-C", KERNEL, "config", "user.email", "build@localhost")
+        run("git", "-C", KERNEL, "add", "-A")
+        env = dict(os.environ, GIT_AUTHOR_NAME="me6note build", GIT_AUTHOR_EMAIL="build@localhost",
+                   GIT_COMMITTER_NAME="me6note build", GIT_COMMITTER_EMAIL="build@localhost")
+        run("git", "-C", KERNEL, "commit", "-q", "-m", "Vendored XNU source", env=env)
+    flag = "-enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang"
+    require(flag not in (KERNEL / "makedefs/MakeInc.def").read_text(encoding="utf8"),
+            "vendored XNU still contains the removed clang flag")
+    print(f"OK  vendored XNU {KERNEL_REVISION[:12]} with in-tree platform changes")
 
 
 def main():
@@ -70,9 +74,9 @@ def main():
     sources = [
         (BASE, "https://github.com/UniXNU/UniXNU.git", UNIXNU),
         (SOC, feeds["msm8953"]["git"], feeds["msm8953"]["commit"]),
-        (KERNEL, feeds["xnu"]["git"], feeds["xnu"]["commit"]),
         (REF / "unixnu-daisy-ios16", "https://github.com/d0pply/unixnu-daisy-ios16.git", DAISY)
     ]
+    prepare_vendored_kernel()
     if opt.fetch:
         REF.mkdir(exist_ok=True, parents=True)
         for source in sources:
@@ -98,7 +102,7 @@ def main():
             status["board"]["ipsw"] == OS["ipsw"], "profile did not resolve")
     cpu = next(m for m in status["modules"] if m["name"] == "ArmCpu")
     require(Path(cpu["path"]).resolve() == ROOT / "out/drivers/ArmCpu", "wrong CPU candidate")
-    check_patches(status)
+    require(not status["patch_order"], "unexpected external XNU source modifications")
     flags = []
     if opt.dtc:
         flags += ["--dtc", opt.dtc.resolve()]
