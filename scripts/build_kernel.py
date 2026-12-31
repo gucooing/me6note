@@ -60,7 +60,10 @@ def main():
     registration = (KERNEL / "bsd/kern/source_pthread_bootstrap.c").read_text(encoding="utf8")
     require(f'.version = "{pthread_tag.removeprefix("libpthread-")}"' in registration,
             "libpthread source and registration versions differ")
-    require(kernel.xnu_env(ctx).get("XNU_NATIVE_ARCH_TIMER") == "1", "m1721 needs the ARM timer")
+    flags = kernel.xnu_env(ctx)
+    require(flags.get("XNU_NATIVE_ARCH_TIMER") == "1", "m1721 needs the ARM timer")
+    require(flags.get("XNU_SOURCE_CORECRYPTO14") == "1" and flags.get("XNU_CRYPTO_BOOTSTRAP") == "source",
+            "standalone m1721 XNU needs source corecrypto before IOKit, rerun verify_port.py")
     native = ctx.board["kernel"].get("prelink", {}).get("kernel")
     require(native and native.endswith("/mach.development.bcm2837.unstripped"),
             "missing Darwin 22 native kernel output path")

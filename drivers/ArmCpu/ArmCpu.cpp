@@ -2,6 +2,7 @@
 #include <IOKit/IOCPU.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSSymbol.h>
@@ -645,6 +646,9 @@ bool ArmCpu::start (IOService *provider)
   if (status != KERN_SUCCESS) { panic ("ArmCpu: CPU %u registration failed: %d", logicalId, status); }
   armcpu_registered = 1;
   if (!bootInitialized) { initCPU (true); }
+  if (gIsGicV2 && armcpu_gic_ready) {
+    IOLog ("m1721: CPU%u registered, GICv2 enabled, timer IRQs=%llu\n", logicalId, armcpu_timer_interrupts);
+  }
   registerService ();
   __atomic_store_n (&gBootRegistered, 1U, __ATOMIC_RELEASE);
   drainPending ();

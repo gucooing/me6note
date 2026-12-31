@@ -59,12 +59,13 @@ class FirmwareTests(unittest.TestCase):
             pack.validate_kernel(image)
 
     def test_native_startup(self):
-        # Three adjacent segments plus the entry and defined Mach-O symbols.
+        # Three adjacent segments and the standalone kernel's startup table.
         image = bytearray(0xc100)
         pc = pack.VA + 0x8000
-        thread = 32 + 3 * 72
+        boot = 32 + 3 * 72
+        thread = boot + 72 + 80
         symtab = thread + 288
-        struct.pack_into("<8I", image, 0, 0xfeedfacf, 0x100000c, 0, 2, 5, symtab + 24 - 32, 1, 0)
+        struct.pack_into("<8I", image, 0, 0xfeedfacf, 0x100000c, 0, 2, 6, symtab + 24 - 32, 1, 0)
         for i, name in enumerate((b"__TEXT", b"__DATA_CONST", b"__TEXT_EXEC")):
             off = i * 0x4000
             prot = 5 if i == 2 else 1
@@ -72,18 +73,27 @@ class FirmwareTests(unittest.TestCase):
                              0x4000, off, 0x4000, prot, prot, 0, 0)
         struct.pack_into("<4I", image, thread, 5, 288, 6, 68)
         struct.pack_into("<Q", image, thread+272, pc)
-        strings = b"\0__start\0_start_first_cpu\0_arm_init\0"
-        struct.pack_into("<6I", image, symtab, 2, 24, 0xc000, 3, 0xc040, len(strings))
-        for i, name in enumerate((b"__start", b"_start_first_cpu", b"_arm_init")):
+        struct.pack_into("<II16s4Q4I", image, boot, 0x19, 152, b"__BOOTDATA", pack.VA + 0xc000,
+                         0x1000, 0xc000, 0x100, 3, 3, 1, 0)
+        struct.pack_into("<16s16sQQI", image, boot+72, b"__init_entry_set", b"__BOOTDATA",
+                         pack.VA + 0xc0e0, 24, 0xc0e0)
+        struct.pack_into("<IIQQ", image, 0xc0e0, 15, 0xffffffff, pc+12, 0)
+        names = (b"__start", b"_start_first_cpu", b"_arm_init",
+                 b"_source_corecrypto14_bootstrap", b"_corecrypto_kext_start")
+        strings = b"\0" + b"\0".join(names) + b"\0"
+        struct.pack_into("<6I", image, symtab, 2, 24, 0xc000, len(names), 0xc060, len(strings))
+        for i, name in enumerate(names):
             struct.pack_into("<IBBHQ", image, 0xc000 + i*16, strings.index(name), 0x0f, 1, 0, pc+i*4)
-        image[0xc040:0xc040+len(strings)] = strings
+        image[0xc060:0xc060+len(strings)] = strings
         version = b"Darwin Kernel Version 22.6.0: m1721/xnu-8796.141.3/fixture"
         image[1024:1024+len(version)] = version
         struct.pack_into("<I", image, 0x8000, 0x14000001)
         self.assertEqual(pack.validate_kernel(image), pc)
         for offset, value in ((8, 2), (12, 12), (20, 8), (36, 73), (80, len(image)+1),
                               (32+144+60, 1), (thread+8, 0), (thread+12, 67), (thread+272, 3),
-                              (symtab+12, 100), (0xc010, 0), (0x8000, 0x14000002), (0x8000, 0)):
+                              (symtab+12, 100), (0xc010, 0), (0x8000, 0x14000002), (0x8000, 0),
+                              (0xc030, 0), (0xc040, 0), (0xc0e0, 16), (0xc0e4, 0), (0xc0e8, 0),
+                              (boot+72+40, 23), (boot+72+48, 0xc0f0)):
             with self.subTest(offset=offset):
                 bad = image.copy()
                 struct.pack_into("<I", bad, offset, value)

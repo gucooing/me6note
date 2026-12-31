@@ -101,7 +101,8 @@ def check_start(data, symtab, entry, segments):
     syms, count, strings, size = symtab
     require(syms + count * 16 <= len(data) and strings + size <= len(data),
             "truncated XNU symbol table")
-    wanted = {b"__start", b"_start_first_cpu", b"_arm_init"}
+    wanted = {b"__start", b"_start_first_cpu", b"_arm_init",
+              b"_source_corecrypto14_bootstrap", b"_corecrypto_kext_start"}
     limit = max(map(len, wanted)) + 1
     found = {}
     for i in range(count):
@@ -114,6 +115,8 @@ def check_start(data, symtab, entry, segments):
             name = bytes(data[at:end])
             if name in wanted:
                 found[name] = value
+    require(b"_source_corecrypto14_bootstrap" in found and b"_corecrypto_kext_start" in found,
+            "missing standalone corecrypto startup")
     require(found.keys() == wanted and found[b"__start"] == entry,
             "native entry does not match XNU startup symbols")
     # arm_vm_init() asserts these segments are adjacent for a standalone kernel.
@@ -130,6 +133,7 @@ def check_start(data, symtab, entry, segments):
     delta = ((instruction & 0x1ffffff) - (instruction & 0x2000000)) * 4
     require(instruction >> 26 == 5 and entry + delta == found[b"_start_first_cpu"],
             "__start does not branch to start_first_cpu")
+    return found[b"_source_corecrypto14_bootstrap"]
 
 
 def validate_kernel(data):
@@ -142,6 +146,7 @@ def validate_kernel(data):
     require(end <= len(data) and 0 < count <= length // 8, "invalid load commands")
     segments = []
     symtab = None
+    init_entries = None
     for _ in range(count):
         require(pos + 8 <= end, "truncated load command")
         cmd, size = struct.unpack_from("<II", data, pos)
@@ -153,6 +158,14 @@ def validate_kernel(data):
             if span:
                 require(file_size <= span and off + file_size <= len(data) and va + span < 1 << 64,
                         "invalid kernel segment")
+                if name.rstrip(b"\0") == b"__BOOTDATA":
+                    for i in range(sections):
+                        key, seg, addr, length, start = struct.unpack_from("<16s16sQQI", data, pos+72+80*i)
+                        if key == b"__init_entry_set":
+                            require(init_entries is None and seg == name and off <= start and
+                                    start + length <= off + file_size and addr == va + start - off and
+                                    length % 24 == 0, "invalid XNU startup table")
+                            init_entries = memoryview(data)[start:start+length]
                 segments.append((va, va+span, va+file_size, prot, name.rstrip(b"\0"), off))
         elif cmd == 2:
             require(size == 24 and symtab is None, "invalid LC_SYMTAB")
@@ -173,7 +186,12 @@ def validate_kernel(data):
     require(any(a == VA and name == b"__TEXT" for a, _, _, _, name, _ in segments) and
             b"Darwin Kernel Version 22.6.0" in data and b"m1721/xnu-8796.141.3/" in data,
             "expected m1721 Darwin 22.6.0 XNU 8796.141.3")
-    check_start(data, symtab, entry, segments)
+    bootstrap = check_start(data, symtab, entry, segments)
+    # XNU 8796: struct startup_entry, SYSCTL (15) runs before PE_init_iokit.
+    require(init_entries is not None, "missing XNU startup table")
+    hooks = [(phase, rank, arg) for phase, rank, func, arg in struct.iter_unpack("<IIQQ", init_entries)
+             if func == bootstrap]
+    require(hooks == [(15, 0xffffffff, 0)], "corecrypto must start once at SYSCTL before IOKit")
     return entry
 
 

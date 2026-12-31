@@ -41,6 +41,14 @@
 #include <corecrypto/cckprng.h>
 #include <corecrypto/ccsha2.h>
 
+#if defined(XNU_SOURCE_CORECRYPTO14)
+#include <kern/startup.h>
+#include <libkern/crypto/crypto_internal.h>
+#include <libkern/kernel_mach_header.h>
+#include <libkern/libkern.h>
+#include <mach/kmod.h>
+#endif
+
 static struct cckprng_ctx *prng_ctx;
 
 static SECURITY_READ_ONLY_LATE(struct cckprng_funcs) prng_funcs;
@@ -420,3 +428,37 @@ random_bool_gen_bits(struct bool_gen * bg, unsigned int * buffer, unsigned int c
 	}
 	return rbits;
 }
+
+#if defined(XNU_SOURCE_CORECRYPTO14)
+extern kern_return_t corecrypto_kext_start(kmod_info_t *, void *);
+
+/*
+ * The standalone kernel contains the provider in its own Mach-O. Pass the
+ * header that UniXNU sealed at link time so the normal POST covers its text.
+ * PE_init_iokit uses SHA1 for the platform UUID before STARTUP_SUB_EARLY_BOOT.
+ */
+static void
+source_corecrypto14_bootstrap(void)
+{
+	static kmod_info_t info = {
+		.info_version = KMOD_INFO_VERSION,
+		.name = "source-corecrypto14",
+		.version = "14.0",
+	};
+	uint32_t mode = 0;
+
+	if (PE_parse_boot_argn("fips_mode", &mode, sizeof(mode)) && mode != 0) {
+		panic("source corecrypto requires the full default POST");
+	}
+	info.address = (vm_address_t)&_mh_execute_header;
+	kern_return_t status = corecrypto_kext_start(&info, NULL);
+	if (status != KERN_SUCCESS || !prng_ready || !g_crypto_funcs ||
+	    !g_crypto_funcs->ccsha1_di || !g_crypto_funcs->ccdigest_init_fn ||
+	    !g_crypto_funcs->ccdigest_update_fn || !g_crypto_funcs->random_kmem_ctx_size_fn ||
+	    !g_crypto_funcs->random_kmem_init_fn) {
+		panic("source corecrypto registration failed: status %d, prng %d", status, prng_ready);
+	}
+	printf("m1721: corecrypto and kernel PRNG registered before IOKit\n");
+}
+STARTUP(SYSCTL, STARTUP_RANK_LAST, source_corecrypto14_bootstrap);
+#endif

@@ -51,6 +51,46 @@ def decode_adt(data):
     return nodes
 
 
+def darwin_adt(data, fdt):
+    """Publish FDT interrupt handles under the key Darwin 22 indexes in AddPHandle."""
+    nodes = decode_adt(data)
+    children = {path: [] for path in nodes}
+    for path, props in nodes.items():
+        parent = path.rsplit("/", 1)[0]
+        if parent:
+            children[parent].append(path)
+        if "interrupt-controller" in props and "phandle" in props:
+            props.setdefault("AAPL,phandle", props["phandle"])
+
+    def encode(path):
+        props = [(key, value) for key, value in nodes[path].items() if key != "name"]
+        return fdt.node(path.rsplit("/", 1)[1], props, [encode(c) for c in children[path]])
+
+    return encode("/device-tree")
+
+
+def check_interrupts(adt):
+    # IODTFindInterruptParent looks up the little-endian handle in the table
+    # built by AddPHandle. m1721 has direct controllers, no interrupt-map.
+    providers = {}
+    for path, props in adt.items():
+        if "interrupt-controller" not in props:
+            continue
+        handle = props.get("AAPL,phandle", b"")
+        require(len(handle) == 4 and any(handle) and handle == props.get("phandle"),
+                f"{path}: missing or inconsistent AAPL,phandle")
+        require(handle not in providers, f"{path}: duplicate interrupt handle")
+        cells = props.get("#interrupt-cells", b"")
+        require(len(cells) == 4 and any(cells), f"{path}: invalid #interrupt-cells")
+        providers[handle] = 4 * int.from_bytes(cells, "little")
+    for path, props in adt.items():
+        if "interrupts" in props:
+            width = providers.get(props.get("interrupt-parent"))
+            require(width, f"{path}: unresolved IOKit interrupt-parent")
+            require(props["interrupts"] and len(props["interrupts"]) % width == 0,
+                    f"{path}: incomplete interrupt specifier")
+
+
 def node(root, path):
     for name in path.strip("/").split("/"):
         matches = [n for n in root.children if n.name == name]
@@ -70,6 +110,9 @@ def check_handoff(hw, adt, fdt):
     require(adt[top]["model"] == b"iPhone10,1\0", "unexpected Apple model")
     require(adt[top]["compatible"].startswith(b"D20AP\0"), "wrong device class")
     chosen = adt[top + "/chosen"]
+    require(chosen.get("unique-chip-id") == struct.pack("<Q", 1) and
+            chosen.get("chip-id") == struct.pack("<I", OS["ipsw"]["chip_id"]),
+            "expected the test identity for IOKit platform UUID generation")
     base, size = fdt.registers(node(hw, "memory@40000000"))[0]
     require((base, size) == (0x40000000, 3 << 30), "not the 3 GiB m1721")
     require(chosen["dram-base"] == struct.pack("<Q", base) and
@@ -99,6 +142,7 @@ def check_handoff(hw, adt, fdt):
                 cpu["state"] == (b"running\0" if i == 0 else b"waiting\0"), f"cpu{i} state")
         require(cpu["timebase-frequency"] == struct.pack("<I", 19200000), "timer clock")
     require(adt[top + "/psci"]["method"] == b"smc\0", "wrong PSCI conduit")
+    check_interrupts(adt)
     io = top + "/arm-io"
     child, start, span = struct.unpack("<QQQ", adt[io]["ranges"])
     require(child == 0 and start != 0, "XNU requires a nonzero arm-io physical base")
@@ -110,10 +154,11 @@ def check_handoff(hw, adt, fdt):
         require(start + pairs[0][0] - child == first_reg, name + " physical address")
         if name == "intc":
             require(device["compatible"].startswith(b"arm,gic-400\0"), "expected GICv2")
+            require(device["#interrupt-cells"] == struct.pack("<I", 3), "GICv2 interrupt width")
             require([(a + start - child, n) for a, n in pairs] ==
                     [(0xb000000, 4096), (0xb002000, 4096)], "GICD/GICC mismatch")
     timer = adt[io + "/timer"]
-    require(timer["interrupt-parent"] == adt[io + "/intc"]["phandle"], "timer interrupt parent")
+    require(timer["interrupt-parent"] == adt[io + "/intc"]["AAPL,phandle"], "timer interrupt parent")
     require(timer["interrupts"] == struct.pack("<12I", *node(hw, "timer").cells("interrupts")),
             "timer IRQ conversion")
 
@@ -226,9 +271,10 @@ def main():
     args = parser.parse_args()
     require(not args.compare_apple or args.ipsw, "--compare-apple requires --ipsw")
     scripts = args.unixnu.resolve() / "scripts"
-    require((scripts / "make-adt.py").is_file(), "pass --unixnu pointing at UniXNU")
+    require((scripts / "unixnu/devicetree.py").is_file(), "pass --unixnu pointing at UniXNU")
     sys.path.insert(0, str(scripts))
     from unixnu import devicetree as fdt
+    from unixnu.profiles import merge
     out = ROOT / "out"
     out.mkdir(exist_ok=True)
     dtb, adt = out / "m1721.dtb", out / "m1721-test.adt"
@@ -236,12 +282,12 @@ def main():
     result = subprocess.run([args.dtc, "-I", "dts", "-O", "dtb", "-o", dtb, ROOT / dts],
                             capture_output=True, text=True)
     require(result.returncode == 0 and not result.stderr, "dtc: " + result.stderr)
-    subprocess.run([sys.executable, "-X", "utf8", scripts / "make-adt.py", "--dtb", dtb,
-                    "--board", ROOT / "board.toml", "--os-profile", PROFILE,
-                    "--unique-chip-id", "00000001", "--output", adt], check=True)
+    data = darwin_adt(fdt.generate(dtb, merge(OS, BOARD), unique_chip_id="00000001"), fdt)
     hw = fdt.read_fdt(dtb.read_bytes())
-    tree = decode_adt(adt.read_bytes())
+    tree = decode_adt(data)
     check_handoff(hw, tree, fdt)
+    adt.write_bytes(data)
+    print(f"ADT: {adt} ({len(data)} bytes), IOKit interrupt parents resolved")
     print("OK  DTB -> test ADT, 8 MPIDRs, DRAM span, GICv2, timer, 6 MMIO devices")
     if args.live:
         check_android(hw, fdt.read_fdt(args.live.read_bytes()), fdt, live=True)
