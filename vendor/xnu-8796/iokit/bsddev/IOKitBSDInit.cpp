@@ -65,6 +65,8 @@ extern dev_t mdevlookup(int devid);
 extern void mdevremoveall(void);
 extern int mdevgetrange(int devid, uint64_t *base, uint64_t *size);
 extern int m1721_images_start(const void *, uint32_t, const void *, uint32_t);
+// Installed at C++ initialization only in the IOStorageFamily build.
+void (*m1721_publish_images)(void);
 extern volatile uint64_t armcpu_timer_interrupts;
 extern void di_root_ramfile(IORegistryEntry * entry);
 extern int IODTGetDefault(const char *key, void *infoAddr, unsigned int infoSize);
@@ -724,6 +726,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 					sys->retain();
 				}
 				IOLog("m1721: disk init=%d, timer IRQs=%llu\n", error, armcpu_timer_interrupts);
+				if (!error && m1721_publish_images) {
+					m1721_publish_images();
+				}
 			}
 		}
 		do {

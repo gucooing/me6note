@@ -1,4 +1,4 @@
-"""Build the tracked m1721 kernel with UniXNU's native-only workflow."""
+"""Build standalone m1721 XNU or the input for local D20AP storage prelink."""
 import argparse
 import os
 import sys
@@ -37,6 +37,7 @@ def kernel_reference():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--storage", action="store_true", help="require local 20H392 prelink before boot")
     args = parser.parse_args()
     sys.path.insert(0, str(BASE / "scripts"))
     from unixnu import cli, feeds, kernel
@@ -48,6 +49,17 @@ def main():
         "--local-module", f"soc:msm8953={SOC}", "--local-module", f"refer:xnu={cache}",
     ])
     ctx = cli.Context(options)
+    if args.storage:
+        # Keep the generated standalone .config intact, including for incremental builds.
+        source = ctx.config_path.read_text()
+        require(source.count('CONFIG_XNU_CRYPTO_BOOTSTRAP="source"') == 1,
+                "regenerate m1721_defconfig before selecting storage")
+        ctx.config_path = ctx.work / ".config.storage"
+        ctx.config_path.write_text(source.replace('CONFIG_XNU_CRYPTO_BOOTSTRAP="source"',
+                                                  'CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"') +
+                                   '\nCONFIG_XNU_EXTRA_LD_ARCHIVES="{tree}/build/m1721-block/M1721Block.o '
+                                   '{tree}/build/m1721-block/bindings.o"\n')
+        ctx.board["kernel"]["archives"].append("device:scripts/build_storage.py")
     # Keep the Apple revision in the OS profile. The build shell verifies the
     # commit of the local source it actually compiles, including device edits.
     ctx.board["os"]["xnu_revision"] = revision
@@ -62,8 +74,9 @@ def main():
             "libpthread source and registration versions differ")
     flags = kernel.xnu_env(ctx)
     require(flags.get("XNU_NATIVE_ARCH_TIMER") == "1", "m1721 needs the ARM timer")
-    require(flags.get("XNU_SOURCE_CORECRYPTO14") == "1" and flags.get("XNU_CRYPTO_BOOTSTRAP") == "source",
-            "standalone m1721 XNU needs source corecrypto before IOKit, rerun verify_port.py")
+    provider = "prelinked" if args.storage else "source"
+    require(flags.get("XNU_SOURCE_CORECRYPTO14") == "1" and flags.get("XNU_CRYPTO_BOOTSTRAP") == provider,
+            f"expected {provider} corecrypto startup, rerun verify_port.py")
     native = ctx.board["kernel"].get("prelink", {}).get("kernel")
     require(native and native.endswith("/mach.development.bcm2837.unstripped"),
             "missing Darwin 22 native kernel output path")
@@ -76,6 +89,8 @@ def main():
     if not args.check_only:
         # newvers.pl otherwise records only the generic ios-obj directory.
         os.environ["KERNEL_BUILD_OBJROOT"] = f"m1721/xnu-{OS['os']['xnu_version']}/{revision[:12]}"
+        # XNU make does not track changes to extra objects or absolute bindings.
+        (ctx.tree / native).unlink(missing_ok=True)
         cli.cmd_build(ctx)
         objects = (ctx.tree / native).with_name("link.filelist").read_text().splitlines()
         missing = {"start.o", "locore.o", "cswitch.o", "pmap.o", "arm_vm_init.o", "video_console.o",
@@ -85,8 +100,11 @@ def main():
         require(not missing, f"missing ARM64 kernel link inputs: {sorted(missing)}")
         from pack_firmware import validate_kernel
         output = ctx.work / "kernel/kernel.macho"
-        entry = validate_kernel(output.read_bytes())
-        print(f"Validated native ARM64 kernel: {output.stat().st_size} bytes, entry {entry:#x}")
+        entry = validate_kernel(output.read_bytes(), storage_input=args.storage)
+        if args.storage:
+            require(b"__ZTV10M1721Block\0" in output.read_bytes(), "missing transport")
+            output = output.replace(output.with_name("storage-input.macho"))
+        print(f"Validated native ARM64 kernel: {output.stat().st_size} bytes, entry {entry:#x}, {provider} provider")
 
 
 if __name__ == "__main__":

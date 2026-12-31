@@ -1,15 +1,22 @@
 name: m1721 XNU compile
 on:
   workflow_dispatch:
+    inputs:
+      standalone:
+        description: Build the standalone BSD disk kernel
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
       - .github/workflows/kernel.yml
       - scripts/build_kernel.py
+      - scripts/build_storage.py
       - scripts/pack_firmware.py
       - scripts/verify_port.py
       - board.toml
       - drivers/ArmCpu/**
+      - drivers/M1721Block/**
       - vendor/xnu-8796/**
       - configs/**
       - feeds.toml
@@ -77,13 +84,13 @@ jobs:
           MAKEFLAGS: "-k"
         run: |
           set -eo pipefail
-          python3 scripts/build_kernel.py 2>&1 | tee "$RUNNER_TEMP/m1721.log"
+          python3 scripts/build_kernel.py ${{ !inputs.standalone && '--storage' || '' }} 2>&1 | tee "$RUNNER_TEMP/m1721.log"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: m1721-xnu-native
+          name: ${{ inputs.standalone && 'm1721-xnu-native' || 'm1721-xnu-storage' }}
           retention-days: 1
           if-no-files-found: error
-          path: .local/ref/UniXNU/out/m1721/*/m1721/kernel/kernel.macho
+          path: .local/ref/UniXNU/out/m1721/*/m1721/kernel/${{ inputs.standalone && 'kernel.macho' || 'storage-input.macho' }}
       - name: Summarize the build stage
         if: always()
         shell: bash

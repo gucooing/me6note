@@ -41,10 +41,10 @@
 #include <corecrypto/cckprng.h>
 #include <corecrypto/ccsha2.h>
 
-#if defined(XNU_SOURCE_CORECRYPTO14)
 #include <kern/misc_protos.h>
 #include <kern/startup.h>
 #include <libkern/crypto/crypto_internal.h>
+#if defined(XNU_SOURCE_CORECRYPTO14)
 #include <libkern/kernel_mach_header.h>
 #include <mach/kmod.h>
 #endif
@@ -429,6 +429,22 @@ random_bool_gen_bits(struct bool_gen * bg, unsigned int * buffer, unsigned int c
 	return rbits;
 }
 
+/* InitIOKit loads Kernel External Components before ConfigureIOKit hashes
+ * the platform UUID. A storage build must get its provider from that path. */
+void m1721_require_crypto(void);
+void
+m1721_require_crypto(void)
+{
+	if (!prng_ready || !g_crypto_funcs || !g_crypto_funcs->ccsha1_di ||
+	    !g_crypto_funcs->ccdigest_init_fn || !g_crypto_funcs->ccdigest_update_fn ||
+	    !g_crypto_funcs->random_kmem_ctx_size_fn || !g_crypto_funcs->random_kmem_init_fn) {
+		panic("m1721: required crypto provider or kernel PRNG unavailable");
+	}
+#if !defined(XNU_SOURCE_CORECRYPTO14)
+	printf("m1721: prelinked corecrypto and kernel PRNG registered\n");
+#endif
+}
+
 #if defined(XNU_SOURCE_CORECRYPTO14)
 extern kern_return_t corecrypto_kext_start(kmod_info_t *, void *);
 
@@ -453,13 +469,21 @@ source_corecrypto14_bootstrap(void)
 	}
 	info.address = (vm_address_t)&_mh_execute_header;
 	status = corecrypto_kext_start(&info, NULL);
-	if (status != KERN_SUCCESS || !prng_ready || !g_crypto_funcs ||
-	    !g_crypto_funcs->ccsha1_di || !g_crypto_funcs->ccdigest_init_fn ||
-	    !g_crypto_funcs->ccdigest_update_fn || !g_crypto_funcs->random_kmem_ctx_size_fn ||
-	    !g_crypto_funcs->random_kmem_init_fn) {
+	if (status != KERN_SUCCESS) {
 		panic("source corecrypto registration failed: status %d, prng %d", status, prng_ready);
 	}
+	m1721_require_crypto();
 	printf("m1721: corecrypto and kernel PRNG registered before IOKit\n");
 }
 STARTUP(SYSCTL, STARTUP_RANK_LAST, source_corecrypto14_bootstrap);
+#else
+static void
+m1721_require_default_post(void)
+{
+	uint32_t mode = 0;
+	if (PE_parse_boot_argn("fips_mode", &mode, sizeof(mode)) && mode != 0) {
+		panic("prelinked corecrypto requires the full default POST");
+	}
+}
+STARTUP(SYSCTL, STARTUP_RANK_LAST, m1721_require_default_post);
 #endif

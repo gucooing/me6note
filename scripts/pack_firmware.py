@@ -95,14 +95,16 @@ def probe_macho():
     return (header + segment + thread).ljust(PROBE_OFFSET, b"\0") + body
 
 
-def check_start(data, symtab, entry, segments):
+def check_start(data, symtab, entry, segments, *, storage=False):
     """Match DarwinBoot's entry to the linked startup code, before stripping."""
     require(symtab is not None, "expected the unstripped XNU symbol table")
     syms, count, strings, size = symtab
     require(syms + count * 16 <= len(data) and strings + size <= len(data),
             "truncated XNU symbol table")
-    wanted = {b"__start", b"_start_first_cpu", b"_arm_init",
-              b"_source_corecrypto14_bootstrap", b"_corecrypto_kext_start"}
+    common = {b"__start", b"_start_first_cpu", b"_arm_init"}
+    standalone = {b"_source_corecrypto14_bootstrap", b"_corecrypto_kext_start"}
+    prelinked = {b"_m1721_require_crypto", b"_m1721_require_default_post", b"_m1721_image_read"}
+    wanted = common | standalone | prelinked
     limit = max(map(len, wanted)) + 1
     found = {}
     for i in range(count):
@@ -115,9 +117,13 @@ def check_start(data, symtab, entry, segments):
             name = bytes(data[at:end])
             if name in wanted:
                 found[name] = value
-    require(b"_source_corecrypto14_bootstrap" in found and b"_corecrypto_kext_start" in found,
-            "missing standalone corecrypto startup")
-    require(found.keys() == wanted and found[b"__start"] == entry,
+    if storage:
+        require(prelinked <= found.keys() and b"_source_corecrypto14_bootstrap" not in found,
+                "storage requires only the original corecrypto provider")
+    else:
+        require(standalone <= found.keys() and b"_m1721_require_default_post" not in found,
+                "missing standalone corecrypto startup")
+    require(common <= found.keys() and found[b"__start"] == entry,
             "native entry does not match XNU startup symbols")
     # arm_vm_init() asserts these segments are adjacent for a standalone kernel.
     layout = {name: (va, end, backed, prot, off) for va, end, backed, prot, name, off in segments}
@@ -133,10 +139,10 @@ def check_start(data, symtab, entry, segments):
     delta = ((instruction & 0x1ffffff) - (instruction & 0x2000000)) * 4
     require(instruction >> 26 == 5 and entry + delta == found[b"_start_first_cpu"],
             "__start does not branch to start_first_cpu")
-    return found[b"_source_corecrypto14_bootstrap"]
+    return found[b"_m1721_require_default_post" if storage else b"_source_corecrypto14_bootstrap"]
 
 
-def validate_kernel(data):
+def validate_kernel(data, *, storage_input=False):
     """Check the native XNU slice against the DarwinBoot ARM64 loader contract."""
     require(32 <= len(data) <= NATIVE_SIZE, "invalid kernel size")
     magic, cpu, subtype, kind, count, length = struct.unpack_from("<6I", data)
@@ -186,12 +192,16 @@ def validate_kernel(data):
     require(any(a == VA and name == b"__TEXT" for a, _, _, _, name, _ in segments) and
             b"Darwin Kernel Version 22.6.0" in data and b"m1721/xnu-8796.141.3/" in data,
             "expected m1721 Darwin 22.6.0 XNU 8796.141.3")
-    bootstrap = check_start(data, symtab, entry, segments)
+    required = {b"__PRELINK_TEXT", b"__PLK_TEXT_EXEC", b"__PLK_DATA_CONST",
+                b"__PRELINK_DATA", b"__PRELINK_INFO"}
+    extra = required.intersection(s[4] for s in segments)
+    require(not extra or (not storage_input and extra == required), "incomplete storage prelink")
+    bootstrap = check_start(data, symtab, entry, segments, storage=storage_input or bool(extra))
     # XNU 8796: struct startup_entry, SYSCTL (15) runs before PE_init_iokit.
     require(init_entries is not None, "missing XNU startup table")
     hooks = [(phase, rank, arg) for phase, rank, func, arg in struct.iter_unpack("<IIQQ", init_entries)
              if func == bootstrap]
-    require(hooks == [(15, 0xffffffff, 0)], "corecrypto must start once at SYSCTL before IOKit")
+    require(hooks == [(15, 0xffffffff, 0)], "unexpected corecrypto startup policy at SYSCTL")
     return entry
 
 

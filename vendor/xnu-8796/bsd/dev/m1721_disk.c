@@ -99,6 +99,22 @@ read_image(const struct m6_map *map, uint64_t offset, uint8_t *dst, uint32_t len
 	return 0;
 }
 
+/* Both IOKit and devfs share the cache and SDCC1 command engine. */
+int
+m1721_image_read(unsigned index, uint64_t offset, void *dst, uint32_t bytes)
+{
+	if (!online || index >= 2) {
+		return ENXIO;
+	}
+	if (!dst || !bytes) {
+		return EINVAL;
+	}
+	lck_mtx_lock(&m6_gate);
+	int error = read_image(images[index], offset, dst, bytes);
+	lck_mtx_unlock(&m6_gate);
+	return error;
+}
+
 static int
 check_headers(void)
 {
@@ -205,9 +221,7 @@ image_strategy(buf_t bp)
 	} else if (block < 0 || block > image_size(dev)) {
 		error = EINVAL;
 	} else if (bytes && !(error = buf_map(bp, &dst))) {
-		lck_mtx_lock(&m6_gate);
-		error = read_image(images[minor(dev)], (uint64_t)block * M6_SECTOR, (uint8_t *)dst, bytes);
-		lck_mtx_unlock(&m6_gate);
+		error = m1721_image_read(minor(dev), (uint64_t)block * M6_SECTOR, dst, bytes);
 		buf_unmap(bp);
 		if (!error) {
 			buf_setresid(bp, 0);

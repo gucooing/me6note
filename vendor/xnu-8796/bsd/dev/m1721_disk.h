@@ -13,6 +13,7 @@
 int m1721_sdcc_init(void);
 int m1721_sdcc_read(uint32_t, uint32_t, uint32_t *);
 int m1721_images_start(const void *, uint32_t, const void *, uint32_t);
+int m1721_image_read(unsigned, uint64_t, void *, uint32_t);
 
 struct m6_extent {
 	uint32_t logical;

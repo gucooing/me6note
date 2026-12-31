@@ -359,7 +359,9 @@ PE_init_iokit(void)
 		KDBG_RELEASE(IOKDBG_CODE(DBG_BOOTER, 0), start_time_value, debug_wait_start_value, load_kernel_start_value, populate_registry_time_value);
 	}
 
+	extern void m1721_require_crypto(void);
 	InitIOKit(PE_state.deviceTreeHead);
+	m1721_require_crypto();
 	ConfigureIOKit();
 }
 

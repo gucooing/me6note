@@ -1,6 +1,6 @@
 # 魅蓝 Note 6 上的 XNU
 
-**实机已运行到 BSD 等待根设备。** 屏幕确认 CoreCrypto 自检通过、CPU0 已注册、GICv2 已启用，计时器至少触发过一次。iOS 的 OS 和 SystemOS 已在手机上逐字节核对，尚未确认 XNU 读盘、挂载根卷或启动 `launchd`。
+**实机 XNU 已只读访问 iOS 系统磁盘，根卷尚未挂载。** SDCC1 读回了 OS 的 GPT、APFS 容器、System 卷 UUID，以及 SystemOS 的容器和两个文件的尾块。两个 BSD 设备已上线。内核在等待对应 UUID 的 `IOMedia` 时超时，尚未执行 `launchd`。
 
 适用于 3 GiB / 32 GB 的魅蓝 Note 6（m1721，骁龙 625，TCL HX8399C）。[目标系统](os-profiles/ios-16.7.16-20H392/profile.toml)为 iPhone 8 的 iOS 16.7.16（D20AP，20H392）。[独立内核](vendor/xnu-8796)为 XNU 8796.141.3，使用 ARM64、4 KiB 页和单启动核。
 
@@ -23,7 +23,7 @@ python scripts/build_kernel.py --check-only
 
 | 文件 | 来源 |
 | --- | --- |
-| `kernel.macho` | [XNU 构建](https://github.com/gucooing/me6note/actions/workflows/kernel.yml)的 `m1721-xnu-native`，本地编译需要 Xcode 和 iPhoneOS SDK |
+| `kernel.macho` | [XNU 构建](https://github.com/gucooing/me6note/actions/workflows/kernel.yml)手动触发时选择 `standalone`，下载 `m1721-xnu-native`。本地编译需要 Xcode 和 iPhoneOS SDK |
 | `SILICIUM_UEFI.fd` 与 `SHA256SUMS` | 同一次 [UEFI 构建](https://github.com/gucooing/me6note/actions/workflows/firmware.yml)的 `m1721-uefi-test` |
 | `.local/capture/boot.img`、`.local/capture/live.dtb` | 目标机完整的 32 MiB 启动分区副本和 Android 运行时设备树 |
 | `.local/ipsw/iPhone_4.7_P3_16.7.16_20H392_Restore.ipsw` | [iPhone10,1 的原版恢复包](https://ipsw.me/download/iPhone10,1/20H392/) |
@@ -42,7 +42,11 @@ python scripts/check_board.py --ipsw "$ipsw" --prepare-volumes
 
 手机需已启动 Android，允许 ADB 和 `su`，且 `userdata` 布局与[实机配置](docs/hardware.md)相同。首次传输运行 `python scripts/map_storage.py --stage`。该命令新建 `/data/local/tmp/m1721-ios-20H392/`，写入两个只读文件和一个映射工具，核对 SHA-256，再逐字节比对文件与分区。它不会写裸设备或覆盖已有目录。磁盘数据、设备标识和物理映射都留在本地。
 
-## 临时启动
+## 内核选择
+
+默认构建的 `m1721-xnu-storage` 包含 `storage-input.macho`。它依赖本地原包中的 IOStorageFamily、APFS 和 CoreCrypto，不能直接启动。独立内核使用源码 CoreCrypto，只提供 BSD 设备。
+
+## 临时启动独立内核
 
 每次启动前按以下顺序执行。把下载的三个构建产物放在 `.local/artifacts/m1721/`。映射命令会重新读取文件区段并比对首尾，加入 `--full` 可做全量复核。它会更新 `out/m1721-test.adt`，之后再次运行 `verify_port.py` 或 `check_board.py` 会生成不带映射的设备树。
 

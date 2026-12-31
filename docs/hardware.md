@@ -21,7 +21,9 @@
 | `disk init=0` | 两个只读 BSD 设备已建立。可比较本行与 CPU0 注册时的计时器计数 |
 | `Waiting on ... IOMedia` 或 `Still waiting for root device` | BSD 正在等待满足条件的根设备。挂载系统卷并执行 `launchd` 后才能确认进入 iOS 用户空间 |
 
-实屏已确认 CoreCrypto 自检通过、MAC Framework 初始化、CPU0 注册、`timer IRQs=1` 和 BSD 等待根设备。若匹配条件包含 `Apple_HFS`，说明内核用了默认条件，应检查此次加载的 ADT 中是否有有效的 `/chosen/root-matching`。SDCC1 各行是读盘成功的判据，需单独核对。
+实机已确认 CoreCrypto 自检、CPU0 注册和只读磁盘初始化成功。计时器中断从 1 增至 122。屏幕显示 `/dev/m6os` 和 `/dev/m6systemos` 都已上线，随后等待的 UUID 与原版 APFS System 卷一致。
+
+若末屏显示 `Failed to mount root device`，检查 [IOFindBSDRoot](../vendor/xnu-8796/iokit/bsddev/IOKitBSDInit.cpp) 的等待条件。本机在 `IOService::waitForService` 超时后触发 panic，尚未拿到根卷对应的 IOKit 服务。若匹配条件显示 `Apple_HFS`，应检查本次 ADT 的 `/chosen/root-matching`。
 
 ### 定位内核异常
 
