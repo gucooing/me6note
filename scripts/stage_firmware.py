@@ -81,6 +81,35 @@ def stage(source, output):
     print("Staged m1721Pkg in", output)
 
 
+def patch_watchdog(source):
+    """Disable the MSM8953 APCS watchdog before any long SEC/PrePi work."""
+    path = source / "Silicon/Silicium/SiliciumPkg/Sec/Sec.c"
+    text = path.read_text(encoding="utf8")
+    if "M1721DisableWatchdog" in text:
+        return
+    marker = '#include <Library/IoLib.h>\n'
+    require(text.count(marker) == 0, "unexpected IoLib include in SEC")
+    require('#include <Library/HobLib.h>\n' in text, "SEC source drift")
+    text = text.replace('#include <Library/HobLib.h>\n', '#include <Library/HobLib.h>\n' + marker, 1)
+    needle = 'SecMain (VOID)\n{\n'
+    require(text.count(needle) == 1, "SEC entry drift")
+    text = text.replace(needle, '''STATIC VOID
+M1721DisableWatchdog (VOID)
+{
+  // MSM8953 APCS WDT0. lk2nd leaves this running while a long DXE image
+  // relocates and decompresses. Disable it before serial or framebuffer work.
+  MmioWrite32 (0x0B017008, 0);
+  MmioWrite32 (0x0B017004, 1);
+  MmioWrite32 (0x0B017000, 1);
+}
+
+SecMain (VOID)
+{
+  M1721DisableWatchdog ();
+''', 1)
+    path.write_text(text, encoding="utf8", newline="\n")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fetch", action="store_true")
@@ -92,4 +121,5 @@ if __name__ == "__main__":
     if not args.check_only:
         head = subprocess.check_output(["git", "-C", UEFI, "rev-parse", "HEAD"], text=True).strip()
         require(head == REVISION, "wrong UEFI revision")
+        patch_watchdog(UEFI)
         stage(UEFI, UEFI)
