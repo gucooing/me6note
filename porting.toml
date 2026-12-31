@@ -22,17 +22,17 @@ evidence = [{kind="host", reference="scripts/check_board.py", command="python sc
 
 [[area]]
 id = "firmware"
-status = "planned"
+status = "implemented"
 components = ["DarwinBoot"]
-paths = ["probe/**", "scripts/handoff.py", "board.toml"]
+paths = ["probe/**", "scripts/handoff.py", "board.toml", "scripts/stage_firmware.py", "firmware/**"]
 inputs = ["Measured temporary boot at EL1, x0=0x43400000."]
 configuration = ["Android v0, 2048-byte pages, gzip Image and appended Qualcomm DTB."]
 procedure = ["Keep a Linux fallback and verify the memory map before any UEFI handoff."]
 findings = ["The LK entry is 0x40080000 despite the Android header's 0x80008000 field."]
 completion = ["A memory-only firmware image starts a UEFI application and returns a reliable log."]
 limits = ["Only the ARM64 Linux wrapper has run, no firmware volume yet."]
-next_action = ["Implement a minimal m1721 UEFI platform using measured reservations and 24-bit output."]
-evidence = [{kind="source", reference="docs/hardware.md", result="Pre-Linux measurements."}]
+next_action = ["Validate the FD layout and establish a recoverable log before testing the UEFI menu."]
+evidence = [{kind="source", reference="firmware/m1721.dsc", result="GICv2, 24-bit scanout, CPU and memory configuration."}]
 
 [[area]]
 id = "cpu"

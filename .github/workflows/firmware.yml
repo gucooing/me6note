@@ -45,7 +45,18 @@ jobs:
             --clang-bin /usr/lib/llvm-18/bin \
             --local-module "soc:msm8953=$PWD/.local/ref/UniXNU-msm8953-common" \
             --local-module "driver:ArmCpu=$PWD/out/drivers/ArmCpu"
-          sha256sum "$fw/Build/m1721Pkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+          mkdir -p out/uefi
+          cp "$fw/Build/m1721Pkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd" out/uefi/
+          cd out/uefi
+          test "$(stat -c '%s' SILICIUM_UEFI.fd)" = 3145728
+          sha256sum SILICIUM_UEFI.fd | tee SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep only the open-source firmware volume for local validation
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: m1721-uefi-test
+          retention-days: 1
+          if-no-files-found: error
+          path: out/uefi/
       - name: Report EDK II errors
         if: failure()
         run: |

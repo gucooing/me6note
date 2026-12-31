@@ -35,6 +35,9 @@ packages = [
     "{uefi}/Silicium-ACPI/Silicon/Qualcomm",
 ]
 
+[firmware.defines]
+ENABLE_SECUREBOOT = "1"
+
 [bootimg.image]
 # Header values read from this phone. They are not runtime addresses.
 header_version = 0
