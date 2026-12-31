@@ -207,6 +207,7 @@ endef
 
 CXXWARNFLAGS_STD = \
 	$(WARNFLAGS_STD) \
+	-Wno-reorder-init-list \
 	-Wno-c++98-compat-pedantic \
 	-Wno-exit-time-destructors \
 	-Wno-global-constructors \

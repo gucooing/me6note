@@ -117,6 +117,23 @@
 
 struct vc_info vinfo;
 
+#if defined(ARM64_BOARD_CONFIG_BCM2837)
+#include <console/m1721_scanout.h>
+
+static volatile uint32_t *m1721_panel;
+static vm_offset_t m1721_shadow;
+
+static void
+m1721_console_update(unsigned x, unsigned y, unsigned width, unsigned height)
+{
+	if (m1721_shadow && vinfo.v_baseaddr == m1721_shadow) {
+		m1721_present(m1721_panel, (const volatile uint32_t *)m1721_shadow, x, y, width, height);
+	}
+}
+#else
+#define m1721_console_update(x, y, width, height) ((void)0)
+#endif
+
 void noroot_icon_test(void);
 
 
@@ -1373,6 +1390,10 @@ vc_clear_screen(unsigned int xx, unsigned int yy, unsigned int scrreg_top,
 			*(row + col) = vc_color_back;
 		}
 	}
+	if (p < endp && rowlongs > 0) {
+		m1721_console_update(0, (unsigned)(p - (uint32_t *)vinfo.v_baseaddr) / rowlongs,
+		    vinfo.v_width, (unsigned)(endp - p) / rowlongs);
+	}
 }
 
 static void
@@ -1631,6 +1652,7 @@ vc_paint_char(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
 	case 32:
 		vc_paint_char_32(xx, yy, ch, attrs, ch_previous,
 		    attrs_previous);
+		m1721_console_update(xx * ISO_CHAR_WIDTH, yy * ISO_CHAR_HEIGHT, ISO_CHAR_WIDTH, ISO_CHAR_HEIGHT);
 		break;
 	}
 }
@@ -1729,6 +1751,7 @@ vc_reverse_cursor(unsigned int xx, unsigned int yy)
 		}
 		where = (uint32_t*)(((unsigned char*)where) + vinfo.v_rowbytes);
 	}
+	m1721_console_update(xx * ISO_CHAR_WIDTH, yy * ISO_CHAR_HEIGHT, ISO_CHAR_WIDTH, ISO_CHAR_HEIGHT);
 }
 
 static void
@@ -1763,6 +1786,8 @@ vc_scroll_down(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
 			to -= rowline;
 		}
 	}
+	m1721_console_update(0, scrreg_top * ISO_CHAR_HEIGHT, vinfo.v_width,
+	    (scrreg_bottom - scrreg_top) * ISO_CHAR_HEIGHT);
 }
 
 static void
@@ -1796,6 +1821,8 @@ vc_scroll_up(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
 			to += rowline;
 		}
 	}
+	m1721_console_update(0, scrreg_top * ISO_CHAR_HEIGHT, vinfo.v_width,
+	    (scrreg_bottom - scrreg_top) * ISO_CHAR_HEIGHT);
 }
 
 static void
@@ -2876,6 +2903,28 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
 			}
 			new_vinfo.v_baseaddr = newVideoVirt + boot_vinfo->v_offset;                     /* Set the new framebuffer address */
 		}
+
+#if defined(ARM64_BOARD_CONFIG_BCM2837)
+		/* Bind only the reserved m1721 shadow. A later console switch must
+		 * never redirect an unrelated framebuffer to the boot display. */
+		m1721_shadow = 0;
+		if (new_vinfo.v_physaddr == M1721_SHADOW_PA && newVideoVirt &&
+		    new_vinfo.v_width == M1721_WIDTH && new_vinfo.v_height == M1721_HEIGHT &&
+		    new_vinfo.v_depth == 32 && new_vinfo.v_rowbytes == M1721_WIDTH * 4 &&
+		    !boot_vinfo->v_offset && !new_vinfo.v_rotate &&
+		    newMapSize >= M1721_WIDTH * M1721_HEIGHT * 4) {
+			if (!m1721_panel) {
+				m1721_panel = (volatile uint32_t *)ml_io_map_unmappable(
+					M1721_PANEL_PA, round_page(M1721_SCAN_SIZE), VM_WIMG_IO);
+			}
+			if (m1721_panel) {
+				m1721_shadow = newVideoVirt;
+				if (op == kPEGraphicsMode) {
+					op = kPETextMode;
+				}
+			}
+		}
+#endif
 
 #if defined(__x86_64__)
 		// Adjust the video buffer pointer to point to where it is in high virtual (above the hole)

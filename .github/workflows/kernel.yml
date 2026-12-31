@@ -71,22 +71,26 @@ jobs:
                         key=lambda p: p.stat().st_mtime_ns, reverse=True)
           logs.append(Path(os.environ['RUNNER_TEMP']) / 'm1721.log')
           failure = os.environ['JOB_STATUS'] == 'failure'
-          pattern = re.compile(r'error:|fatal:|requires |No such file|No rule to make|undefined symbol|permission denied|command not found|^ld:|^make.*\*\*\*', re.I)
+          pattern = re.compile(r'\berror:|fatal:|No such file|No rule to make|undefined symbol|duplicate symbol|permission denied|command not found|^ld: (?!warning)|^\s*"_\w+", referenced from:', re.I)
+          fallback = re.compile(r'^make.*\*\*\*|^.*Error:| failed$', re.I)
+          prefix = os.environ['GITHUB_WORKSPACE'] + '/'
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
               for p in logs:
                   if not p.is_file():
                       continue
-                  lines = p.read_text(errors='replace').splitlines()
+                  lines = p.read_text(errors='replace').replace(prefix, '').splitlines()
                   errors = [i for i, s in enumerate(lines) if pattern.search(s)]
+                  if not errors:
+                      errors = [i for i, s in enumerate(lines) if fallback.search(s)]
                   if failure and lines:
-                      # Keep the lines around the first failure, including the
-                      # tool's own message before recursive make unwinds.
+                      # Preserve distinct failures even when one warning repeats thousands of times.
                       first = errors[0] if errors else len(lines) - 1
-                      excerpt = lines[max(0, first - 5):first + 9]
-                      excerpt.extend(lines[i] for i in errors[:12] if i >= first + 9)
-                      msg = '\n'.join(line[:350] for line in excerpt).replace(os.environ['GITHUB_WORKSPACE'] + '/', '')
-                      msg = msg.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-                      print(f'::error title=XNU {p.name}::{msg}')
+                      snippets = list(dict.fromkeys(lines[i] for i in errors))
+                      for title, excerpt in [('errors', snippets[:32]), ('context', lines[max(0, first - 5):first + 8] + lines[-6:])]:
+                          if excerpt:
+                              msg = '\n'.join(line[:450] for line in excerpt)
+                              msg = msg.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                              print(f'::error title=XNU {p.name} {title}::{msg}')
                       failure = False
                   print('###', p.name, file=out)
                   print('```text', file=out)
