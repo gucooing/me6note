@@ -1,0 +1,14 @@
+[[source]]
+name = "msm8953"
+kind = "soc"
+git = "https://github.com/bodammadob/UniXNU-msm8953-common.git"
+commit = "4fcd7b2afff3dfad095abb2c8b3aa0f1d04f038e"
+
+[[source]]
+name = "xnu"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/xnu.git"
+ref = "xnu-8796.141.3"
+commit = "1b191cb58250d0705d8a51287127505aa4bc0789"
+version = "8796.141.3"
+darwin = "22.6.0"

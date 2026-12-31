@@ -1,0 +1,161 @@
+/dts-v1/;
+
+// UniXNU hardware input. Do not pass this reduced tree to the Qualcomm loader.
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+    model = "Meizu M6 Note";
+    compatible = "meizu,m1721", "qcom,msm8953-qrd-sku3", "qcom,msm8953";
+    qcom,msm-id = <293 0>;
+    qcom,board-id = <11 0>;
+
+    chosen {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        // MDP5 scanout at the stock LK handoff, before Android configures fb0.
+        framebuffer@90001000 {
+            compatible = "simple-framebuffer";
+            reg = <0 0x90001000 0 0x005eec00>;
+            width = <1080>;
+            height = <1920>;
+            stride = <3240>;
+            format = "r8g8b8";
+        };
+    };
+
+    // Adjacent banks [0x40000000,0x80000000) and [0x80000000,0x100000000).
+    // This span describes installed DRAM, not an allocation for XNU.
+    memory@40000000 {
+        device_type = "memory";
+        reg = <0 0x40000000 0 0xc0000000>;
+    };
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+        other-ext@84a00000 { reg = <0 0x84a00000 0 0x01e00000>; no-map; };
+        modem@86c00000 { reg = <0 0x86c00000 0 0x06a00000>; no-map; };
+        adsp-fw@8d600000 { reg = <0 0x8d600000 0 0x01100000>; no-map; };
+        wcnss-fw@8e700000 { reg = <0 0x8e700000 0 0x00700000>; no-map; };
+        // Android marks DFPS disabled. Leave this page alone during bring-up.
+        dfps@90000000 { reg = <0 0x90000000 0 0x1000>; no-map; };
+        splash@90001000 { reg = <0 0x90001000 0 0x013ff000>; no-map; };
+        pstore@9ff00000 { reg = <0 0x9ff00000 0 0x00100000>; no-map; };
+    };
+
+    cpus {
+        #address-cells = <1>;
+        #size-cells = <0>;
+        timebase-frequency = <19200000>;
+        cpu@0 { device_type = "cpu"; compatible = "arm,cortex-a53", "arm,armv8"; reg = <0>; enable-method = "psci"; };
+        cpu@1 { device_type = "cpu"; compatible = "arm,cortex-a53", "arm,armv8"; reg = <1>; enable-method = "psci"; };
+        cpu@2 { device_type = "cpu"; compatible = "arm,cortex-a53", "arm,armv8"; reg = <2>; enable-method = "psci"; };
+        cpu@3 { device_type = "cpu"; compatible = "arm,cortex-a53", "arm,armv8"; reg = <3>; enable-method = "psci"; };
+        cpu@100 { device_type = "cpu"; compatible = "arm,cortex-a53", "arm,armv8"; reg = <0x100>; enable-method = "psci"; };
+        cpu@101 { device_type = "cpu"; compatible = "arm,cortex-a53", "arm,armv8"; reg = <0x101>; enable-method = "psci"; };
+        cpu@102 { device_type = "cpu"; compatible = "arm,cortex-a53", "arm,armv8"; reg = <0x102>; enable-method = "psci"; };
+        cpu@103 { device_type = "cpu"; compatible = "arm,cortex-a53", "arm,armv8"; reg = <0x103>; enable-method = "psci"; };
+    };
+
+    psci {
+        compatible = "arm,psci-1.0";
+        method = "smc";
+    };
+
+    timer {
+        compatible = "arm,armv8-timer";
+        unixnu,adt-name = "timer";
+        interrupt-parent = <&gic>;
+        interrupts = <1 2 0xff08>, <1 3 0xff08>, <1 4 0xff08>, <1 1 0xff08>;
+        clock-frequency = <19200000>;
+    };
+
+    gpio-keys {
+        compatible = "gpio-keys";
+        home { gpios = <&tlmm 141 1>; linux,code = <102>; };
+        vol-up { gpios = <&tlmm 85 1>; linux,code = <115>; };
+    };
+
+    soc@0 {
+        compatible = "simple-bus";
+        #address-cells = <1>;
+        #size-cells = <1>;
+        ranges = <0 0 0 0x10000000>;
+        interrupt-parent = <&gic>;
+
+        gic: interrupt-controller@b000000 {
+            unixnu,adt-name = "intc";
+            compatible = "arm,gic-400", "qcom,msm-qgic2";
+            interrupt-controller;
+            #interrupt-cells = <3>;
+            #address-cells = <0>;
+            reg = <0x0b000000 0x1000>, <0x0b002000 0x1000>;
+        };
+
+        tlmm: pinctrl@1000000 {
+            unixnu,adt-name = "tlmm";
+            compatible = "qcom,msm8953-pinctrl";
+            reg = <0x01000000 0x300000>;
+            gpio-controller;
+            #gpio-cells = <2>;
+            interrupt-controller;
+            #interrupt-cells = <2>;
+            #address-cells = <0>;
+            interrupts = <0 208 0>;
+        };
+
+        serial@78af000 {
+            unixnu,adt-name = "uart";
+            compatible = "qcom,msm-uartdm-v1.4", "qcom,msm-uartdm";
+            reg = <0x078af000 0x200>;
+            interrupts = <0 107 0>;
+        };
+
+        sdhci@7824900 {
+            unixnu,adt-name = "sdcc1";
+            compatible = "qcom,sdhci-msm";
+            reg = <0x07824900 0x500>, <0x07824000 0x800>,
+                  <0x07824e00 0x200>, <0x0119d000 4>;
+            reg-names = "hc_mem", "core_mem", "cmdq_mem", "tlmm_mem";
+            interrupts = <0 123 0>, <0 138 0>;
+            bus-width = <8>;
+            non-removable;
+        };
+
+        display@1a00000 {
+            unixnu,adt-name = "mdss";
+            compatible = "qcom,mdss_mdp";
+            reg = <0x01a00000 0x90000>, <0x01ab0000 0x1040>;
+            reg-names = "mdp_phys", "vbif_phys";
+            interrupts = <0 72 0>;
+            panel {
+                qcom,mdss-dsi-panel-name = "hx8399c tcl 1080p video mode dsi panel";
+                qcom,mdss-dsi-panel-width = <1080>;
+                qcom,mdss-dsi-panel-height = <1920>;
+                qcom,mdss-dsi-panel-framerate = <60>;
+            };
+        };
+
+        i2c@78b7000 {
+            unixnu,adt-name = "qup3";
+            compatible = "qcom,i2c-msm-v2";
+            reg = <0x078b7000 0x600>;
+            #address-cells = <1>;
+            #size-cells = <0>;
+            interrupts = <0 97 0>;
+            clock-frequency = <400000>;
+
+            touchscreen@38 {
+                compatible = "focaltech,fts";
+                reg = <0x38>;
+                interrupt-parent = <&tlmm>;
+                interrupts = <65 2>;
+                focaltech,reset-gpio = <&tlmm 64 0>;
+                focaltech,irq-gpio = <&tlmm 65 0x2008>;
+                focaltech,display-coords = <0 0 1080 1920>;
+                focaltech,max-touch-number = <10>;
+            };
+        };
+    };
+};

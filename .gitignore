@@ -1,0 +1,19 @@
+# Captures can contain device IDs, boot parameters and proprietary binaries.
+/.local/
+/out/
+/build/
+/local.toml
+*.img
+*.bin
+*.dtb
+*.dtbo
+*.adt
+*.ipsw
+*.dmg
+*.im4p
+*.efi
+*.fd
+*.log
+__pycache__/
+.venv/
+*.pyc

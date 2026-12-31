@@ -1,0 +1,59 @@
+schema_version = 2
+
+[board]
+name = "m1721"
+description = "Meizu M6 Note (MSM8953, 3 GiB, 32 GB, TCL HX8399C, FocalTech)"
+soc = "MSM8953"
+soc_source = "msm8953"
+kit = "m1721"
+os_profile = "ios-16.7.16-20H392"
+
+[arch]
+page_size = 4096
+
+[components]
+include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot", "GopFramebuffer"]
+
+[kernel]
+defconfig = "m1721_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/msm8953.config"]
+# Initial platform and compile patches only. Keep the generic iPadOS list out.
+patch_series = ["soc:patches/xnu/series", "device:patches/xnu/series"]
+
+[device_tree]
+source = "device:dts/m1721.dts"
+
+[firmware]
+config = "m1721"
+
+[bootimg.image]
+# Header values read from this phone. They are not runtime addresses.
+header_version = 0
+pagesize = 2048
+base = 0x80000000
+kernel_offset = 0x8000
+ramdisk_offset = 0x01000000
+tags_offset = 0x100
+append_dtb = true
+
+[payload]
+title = "Meizu M6 Note"
+dram_size = "0xc0000000"
+
+[payload.adt]
+chip_id = "8015"
+unique_chip_id = "required"
+
+[package.defconfig]
+"ios-16.7.16-20H392" = "m1721_defconfig"
+
+# Reference geometry only. Deliberately omit the [userdata] image builder.
+[m1721]
+emmc_sectors = 61071360
+sector_bytes = 512
+boot_bytes = 33554432
+recovery_bytes = 67108864
+panel = "qcom,mdss_dsi_hx8399c_tcl_1080p_video"
+touch_driver = "fts_ts"
+android_stride = 4352
+android_bpp = 32
