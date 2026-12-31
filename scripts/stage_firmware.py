@@ -65,12 +65,37 @@ def stage(source, output):
     for rel in ("Include/DXE.inc", "Include/APRIORI.inc", "Include/RAW.inc", "whyred.fdf"):
         text = (template / rel).read_text(encoding="utf8")
         # No Xiaomi-specific DXE and no dynamic DRAM additions before map validation.
-        lines = [line for line in text.splitlines()
+        original_lines = text.splitlines()
+        console_drivers = {
+            "  INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf",
+            "  INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf",
+            "  INF MdeModulePkg/Universal/PrintDxe/PrintDxe.inf",
+            "  INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf",
+            "  INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf",
+            "  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf",
+            "  INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf",
+            "  INF DarwinBootPkg/Driver/DarwinBoot.inf",
+            "  INF m1721Pkg/Drivers/M1721ProbeDxe/M1721ProbeDxe.inf",
+        }
+        lines = [line for line in original_lines
                  if "WhyredBootMemoryDxe" not in line and
                  ("UniXNURamDiskDxe" not in line or rel != "Include/DXE.inc") and
+                 (line not in console_drivers or rel != "Include/DXE.inc") and
                  not (line.lstrip().startswith("#") and "whyred" in line.lower())]
         if rel == "Include/DXE.inc":
-            lines.append("  INF m1721Pkg/Drivers/M1721ProbeDxe/M1721ProbeDxe.inf")
+            # DarwinBoot calls Print during its first validation. SimpleFb and
+            # the console stack must already have installed ConOut/GOP.
+            lines.extend([
+                "  INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf",
+                "  INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf",
+                "  INF MdeModulePkg/Universal/PrintDxe/PrintDxe.inf",
+                "  INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf",
+                "  INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf",
+                "  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf",
+                "  INF m1721Pkg/Drivers/M1721ProbeDxe/M1721ProbeDxe.inf",
+                "  INF DarwinBootPkg/Driver/DarwinBoot.inf",
+                "  INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf",
+            ])
         require(not any("whyredPkg/" in line for line in lines), "unexpected donor dependency")
         files[rel.replace("whyred", "m1721")] = ("\n".join(lines) + "\n").encode()
     for name, data in files.items():
