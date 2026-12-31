@@ -11,10 +11,10 @@
 #include "ArmCpuSleep.h"
 #include "M1721Gic.h"
 
-// Exact private entry from Darwin 23 arm/rtclock.h. Its full data header is
+// Private entry from arm/rtclock.h. Its full data header is
 // not exported to IOKit; the IRQ path calls the real kernel implementation.
 extern "C" void rtclock_intr (unsigned int);
-// Kernel-internal entries used for secondary CPU startup (Darwin 23 osfmk).
+// Kernel-internal entries used for secondary CPU startup (osfmk).
 extern "C" vm_offset_t ml_static_vtop (vm_offset_t);
 extern "C" char LowResetVectorBase[], LowResetVectorEnd[], ResetHandlerData[], const_boot_args[];
 extern "C" kern_return_t processor_start (processor_t);
@@ -57,15 +57,7 @@ volatile uint32_t armcpu_cpu_init_completed = 0;
 // 1 PSCI_VERSION, 2 PSCI_FEATURES of CPU_SUSPEND (negative: absent; bit 0 OS-initiated mode, bit 1 extended state IDs),
 // 3 PSCI_FEATURES of PSCI_SET_SUSPEND_MODE (0: present).
 volatile int32_t armcpu_psci[4];
-// Platform sleep (boot-arg platform-sleep=1, ArmCpuSleep.h): what the last sleeps did; last_cpu_off_rc is the PSCI answer of the last
-// CPU_OFF that returned (a CPU_OFF that works does not return).
-volatile struct armcpu_sleep_stats armcpu_sleep_stats;
-volatile int32_t armcpu_sleep_last_cpu_off_rc = 0;
 }
-// The board XNU patch's hook in ml_arm_sleep (osfmk/arm64/cpu.c): called on each core on its way to sleep, the boot core last.
-extern "C" void (*arm64_platform_sleep_hook) (boolean_t boot_cpu) __attribute__((weak_import));
-extern "C" void ml_arm_sleep (void) __attribute__ ((noreturn));
-extern "C" boolean_t ml_is_quiescing (void);
 
 #define ARMCPU_SMP_SLOTS 8
 
@@ -103,15 +95,6 @@ static uint64_t gCounterHz = 0;           // CNTFRQ_EL0
 // for a deadline closer than this. 0, the default, registers no latency: every delay of a thread blocks and a timer is taken as late
 // as the core takes to leave idle. The rows of armcpu_stats_row measure that time (timer late, in idle).
 static uint32_t gIdleLatencyNs = 0;
-// Platform sleep (see the functions above ArmCpu::enableCPUTimeBase).
-static bool gSleepEnabled = false;                         // platform-sleep=1
-static bool gSleepHvc = false;                             // the PSCI conduit, from /psci
-static uint32_t gSleepWakeAfterS = 0;                      // platform-sleep-wake-after=<seconds>; 0 none
-static const struct armcpu_sleep_board *volatile gSleepBoard = nullptr;
-static const uint32_t kVirtualTimerPpi = 27;
-static bool psciConduit (bool *hvc);
-static void armcpuPlatformSleep (boolean_t bootCpu);
-
 class ArmCpu : public IOCPU {
   OSDeclareDefaultStructors (ArmCpu)
   OSSharedPtr<IOMemoryMap> distributor;
@@ -624,17 +607,6 @@ bool ArmCpu::start (IOService *provider)
     __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (bootMpidr));
     armcpu_boot_mpidr = static_cast<uint32_t> (bootMpidr);
     if ((!skipGic && !prepareGic ()) || !IOCPU::start (provider)) { return false; }
-    // Platform sleep: the hook goes in only with the switch on and a PSCI conduit to turn cores off; otherwise ml_arm_sleep keeps its
-    // own path and the system keeps its sleep-disabled default.
-    unsigned sleep = 0;
-    PE_parse_boot_argn ("platform-sleep", &sleep, sizeof (sleep));
-    unsigned wakeAfter = 0;
-    PE_parse_boot_argn ("platform-sleep-wake-after", &wakeAfter, sizeof (wakeAfter));
-    gSleepWakeAfterS = wakeAfter;
-    if (!gIsGicV2 && sleep == 1 && &arm64_platform_sleep_hook && !skipGic && psciConduit (&gSleepHvc)) {
-      gSleepEnabled = true;
-      arm64_platform_sleep_hook = &armcpuPlatformSleep;
-    }
   }
   cpuName = OSSymbol::withCStringNoCopy ("ARM architectural boot CPU");
   if (cpuName == nullptr) { return false; }
@@ -804,7 +776,7 @@ void ArmCpu::initCPU (bool boot)
   }
   if (!boot) {
     // The boot core back from platform sleep (arm_init_cpu's wake path): its CPU interface and timer on again. The distributor kept its
-    // configuration; sleepBootWait put its enables back before returning.
+    // configuration across the wake.
     if (!skipGic) {
       enableGic ();
       if (gSpiIpi) { spiIpiConfigure (gDist, logicalId, affinity); }
@@ -1085,171 +1057,11 @@ extern "C" void armcpu_ipi_selftest (uint64_t aff)
   __asm__ volatile ("dsb ishst\n\tmsr icc_sgi1r_el1, %0\n\tisb" :: "r" (sgi) : "memory");
 }
 
-// ---- Platform sleep (boot-arg platform-sleep=1; ArmCpuSleep.h) ----
-// XNU's sleep ends in ml_arm_sleep, whose non-Apple arm64_prepare_for_sleep is a WFI loop with no way back. The board XNU patch calls
-// arm64_platform_sleep_hook there instead: a core other than the boot core goes off with PSCI CPU_OFF (it comes back through CPU_ON
-// and the reset vector when the system wakes, as at boot); the boot core waits here with interrupts masked for one of the board's
-// wake sources, then returns, and the patch resumes it through arm_init_cpu's wake path.
-extern "C" int armcpu_sleep_register (const struct armcpu_sleep_board *board)
+// m1721 uses GICv2. The upstream suspend path requires GICv3 system
+// registers and a platform sleep callback absent from Darwin 22.
+extern "C" int armcpu_sleep_register (const struct armcpu_sleep_board *)
 {
-  if (!gSleepEnabled) { return KERN_NOT_SUPPORTED; }
-  __atomic_store_n (&gSleepBoard, board, __ATOMIC_RELEASE);
-  return 0;
-}
-
-static void sleepCoreOff (void)
-{
-  uint64_t value = 2;   // timer masked
-  __asm__ volatile ("msr cntv_ctl_el0, %0\n\tisb" :: "r" (value) : "memory");
-  value = 0;
-  __asm__ volatile ("msr icc_igrpen1_el1, %0\n\tdsb sy\n\tisb" :: "r" (value) : "memory");
-  // PSCI 0.2 CPU_OFF. It returns only when it fails; the core then waits as XNU's own loop would.
-  const int64_t rc = psciCall (gSleepHvc, 0x84000002ULL, 0, 0, 0);
-  armcpu_sleep_last_cpu_off_rc = static_cast<int32_t> (rc);
-  armcpu_sleep_stats.cpu_off_failures = armcpu_sleep_stats.cpu_off_failures + 1;
-  __asm__ volatile ("msr daifset, #15" ::: "memory");
-  for (;;) { __asm__ volatile ("dsb sy\n\twfi" ::: "memory"); }
-}
-
-static bool sleepIsWakeSource (const struct armcpu_sleep_board *board, uint32_t intid)
-{
-  for (uint32_t i = 0; board != nullptr && i < board->wake_spi_count; i++) {
-    if (board->wake_spis[i] == intid) { return true; }
-  }
-  return false;
-}
-
-// The virtual timer while asleep: the next of the wake-after deadline and the board's tick, as an absolute CNTV_CVAL; off for neither.
-static void sleepArmTimer (uint64_t at)
-{
-  uint64_t value = 2;   // masked, off
-  if (at != ARMCPU_SLEEP_NEVER) {
-    __asm__ volatile ("msr cntv_cval_el0, %0" :: "r" (at) : "memory");
-    value = 1;          // enabled, not masked
-  }
-  __asm__ volatile ("msr cntv_ctl_el0, %0\n\tisb" :: "r" (value) : "memory");
-}
-
-// Acknowledges and ends the highest pending interrupt (EOImode 0: EOIR1 also deactivates it). A level line still asserted is pending
-// again at once; the wait loop counts that towards a storm.
-static void sleepAcknowledge (void)
-{
-  uint64_t id;
-  __asm__ volatile ("mrs %0, icc_iar1_el1" : "=r" (id));
-  id &= 0xffffff;
-  if (id < 1020) { __asm__ volatile ("msr icc_eoir1_el1, %0\n\tisb" :: "r" (id) : "memory"); }
-}
-
-// The boot core, interrupts masked: only the board's enabled wake sources stay on at the distributor, and the CPU interface's Group 1 is
-// on so that WFI ends on a pending one. A wake source the board accepts stays pending for its driver to take after the wake; every other
-// interrupt is acknowledged and ended, and a line that keeps firing after the board turned it down (ARMCPU_SLEEP_STORM_LIMIT times in a
-// row, each within a millisecond) is turned off for the rest of the sleep. The virtual timer carries the wake-after deadline and the
-// board's ticks; when it fires, a wake source pending behind it (its PPI outranks device SPIs) is asked about first. With no wake
-// source enabled and no wake-after deadline, nothing could end the wait, so it returns at once.
-static void sleepBootWait (void)
-{
-  volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
-  __asm__ volatile ("msr daifset, #15" ::: "memory");
-  const struct armcpu_sleep_board *board = __atomic_load_n (&gSleepBoard, __ATOMIC_ACQUIRE);
-  st.phase = 2;
-  if (gDist == 0) {
-    st.unarmed = st.unarmed + 1;
-    st.last_reason = ArmcpuWakeNone;
-    st.phase = 5;
-    return;
-  }
-  const unsigned lines = ((read32 (gDist, 4) & 31) + 1) * 32;
-  const unsigned words = lines / 32 < ARMCPU_SLEEP_SPI_WORDS ? lines / 32 : ARMCPU_SLEEP_SPI_WORDS;
-  uint32_t saved[ARMCPU_SLEEP_SPI_WORDS] = {}, keep[ARMCPU_SLEEP_SPI_WORDS];
-  for (unsigned w = 1; w < words; w++) { saved[w] = read32 (gDist, 0x100 + 4 * w); }
-  armcpu_sleep_keep (saved, board != nullptr ? board->wake_spis : nullptr, board != nullptr ? board->wake_spi_count : 0, keep);
-  const uint64_t start = counter ();
-  const uint64_t wakeAt = armcpu_sleep_deadline (start, gSleepWakeAfterS, gCounterHz);
-  if (!armcpu_sleep_armed (keep) && wakeAt == ARMCPU_SLEEP_NEVER) {
-    st.unarmed = st.unarmed + 1;
-    st.last_reason = ArmcpuWakeNone;
-    st.phase = 5;
-    return;
-  }
-  const uint64_t tickTicks = board != nullptr && board->tick != nullptr && board->tick_s != 0 ? uint64_t (board->tick_s) * gCounterHz : 0;
-  uint64_t tickAt = tickTicks != 0 ? start + tickTicks : ARMCPU_SLEEP_NEVER;
-  for (unsigned w = 1; w < words; w++) { write32 (gDist, 0x180 + 4 * w, 0xffffffff); }
-  (void)waitClear (gDist, 0, 1U << 31);
-  for (unsigned w = 1; w < words; w++) { if (keep[w] != 0) { write32 (gDist, 0x100 + 4 * w, keep[w]); } }
-  if (board != nullptr && board->prepare != nullptr) { board->prepare (); }
-  sleepArmTimer (armcpu_sleep_next (wakeAt, tickAt));
-  uint64_t value = 1;
-  __asm__ volatile ("msr icc_igrpen1_el1, %0\n\tdsb sy\n\tisb" :: "r" (value) : "memory");
-  st.phase = 3;
-  struct armcpu_sleep_storm storm = {};
-  uint32_t intid = ARMCPU_SLEEP_SPURIOUS;
-  enum armcpu_wake_reason reason = ArmcpuWakeNone;
-  for (;;) {
-    __asm__ volatile ("dsb sy\n\twfi\n\tisb" ::: "memory");
-    uint64_t hppir;
-    __asm__ volatile ("mrs %0, icc_hppir1_el1" : "=r" (hppir));
-    intid = static_cast<uint32_t> (hppir & 0xffffff);
-    if (intid >= 1020) { continue; }
-    if (intid == kVirtualTimerPpi) {
-      uint32_t pending[ARMCPU_SLEEP_SPI_WORDS] = {};
-      for (unsigned w = 1; w < words; w++) { pending[w] = read32 (gDist, 0x200 + 4 * w); }   // ISPENDR
-      const uint32_t source = armcpu_sleep_pending_source (pending, keep);
-      if (source != ARMCPU_SLEEP_SPURIOUS && board != nullptr && board->should_wake != nullptr && board->should_wake (source)) {
-        intid = source;
-        reason = ArmcpuWakeSource;
-        break;
-      }
-      const enum armcpu_timer_event event = armcpu_sleep_timer (counter (), wakeAt, &tickAt, tickTicks);
-      if (event == ArmcpuTimerTick) {
-        board->tick ();
-        st.ticks = st.ticks + 1;
-      }
-      sleepArmTimer (event == ArmcpuTimerWake ? ARMCPU_SLEEP_NEVER : armcpu_sleep_next (wakeAt, tickAt));   // the line drops
-      sleepAcknowledge ();
-      if (event == ArmcpuTimerWake) {
-        reason = ArmcpuWakeTimer;
-        break;
-      }
-      continue;
-    }
-    int says = 0;
-    if (board != nullptr && board->should_wake != nullptr && sleepIsWakeSource (board, intid)) { says = board->should_wake (intid); }
-    reason = armcpu_sleep_decide (intid, says, ARMCPU_SLEEP_NO_TIMER);
-    if (reason != ArmcpuWakeNone) { break; }
-    sleepAcknowledge ();
-    st.spurious = st.spurious + 1;
-    if (!armcpu_sleep_storm (&storm, intid, counter (), gCounterHz / 1000)) { continue; }
-    const uint32_t bit = 1U << (intid % 32);
-    if (intid >= 32 && (keep[intid / 32] & bit) != 0) {
-      keep[intid / 32] &= ~bit;
-      write32 (gDist, 0x180 + 4 * (intid / 32), bit);   // ICENABLER: off until the enables are put back
-      (void)waitClear (gDist, 0, 1U << 31);
-      st.masked = st.masked + 1;
-      if (armcpu_sleep_armed (keep) || wakeAt != ARMCPU_SLEEP_NEVER) { continue; }
-    }
-    reason = ArmcpuWakeStorm;   // nothing left to wake the system, or a line this wait cannot turn off
-    break;
-  }
-  st.phase = 4;
-  value = 0;
-  __asm__ volatile ("msr icc_igrpen1_el1, %0\n\tdsb sy\n\tisb" :: "r" (value) : "memory");
-  sleepArmTimer (ARMCPU_SLEEP_NEVER);
-  if (board != nullptr && board->restore != nullptr) { board->restore (); }
-  for (unsigned w = 1; w < words; w++) { write32 (gDist, 0x180 + 4 * w, 0xffffffff); }
-  (void)waitClear (gDist, 0, 1U << 31);
-  for (unsigned w = 1; w < words; w++) { if (saved[w] != 0) { write32 (gDist, 0x100 + 4 * w, saved[w]); } }
-  st.last_intid = intid;
-  st.last_reason = reason;
-  st.asleep_ticks = counter () - start;
-  st.entries = st.entries + 1;
-  st.phase = 5;
-}
-
-static void armcpuPlatformSleep (boolean_t bootCpu)
-{
-  if (!bootCpu) { sleepCoreOff (); }
-  armcpu_sleep_stats.phase = 1;
-  sleepBootWait ();
+  return KERN_NOT_SUPPORTED;
 }
 
 void ArmCpu::enableCPUTimeBase (bool enabled)
@@ -1261,12 +1073,6 @@ void ArmCpu::enableCPUTimeBase (bool enabled)
 void ArmCpu::quiesceCPU (void)
 {
   armcpu_quiesce_calls=armcpu_quiesce_calls+1;
-  // System sleep: XNU's cpu_sleep (no USE_APPLEARMSMP on this kernel) only calls this, and a return is a "zombie processor" panic.
-  // ml_arm_sleep takes the core to the platform hook above; the boot core comes back through arm_init_cpu, never here.
-  if (gSleepEnabled && ml_is_quiescing ()) {
-    enableCPUTimeBase (false);
-    ml_arm_sleep ();
-  }
   if(diagnosePower)panic("ArmCpu: unsupported quiesce requested before timer/GIC disable caller=%p halt=%u timer=%llu phase=%u",__builtin_return_address(0),armcpu_halt_calls,armcpu_timer_interrupts,armcpu_irq_phase);
   enableCPUTimeBase (false);
   if (gIsGicV2) { write32 (gFrames, 0, 0); return; }

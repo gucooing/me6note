@@ -11,7 +11,7 @@ import sys
 import tempfile
 import uuid
 
-from check_board import ROOT, BOARD, boot_dtb, check_android, decode_adt, require
+from check_board import ROOT, BOARD, boot_dtb, check_android, check_handoff, decode_adt, require
 from stage_firmware import BASE, SRC, check_layout, check_modules
 from handoff import KEY as LINUX_KEY
 
@@ -95,6 +95,43 @@ def probe_macho():
     return (header + segment + thread).ljust(PROBE_OFFSET, b"\0") + body
 
 
+def check_start(data, symtab, entry, segments):
+    """Match DarwinBoot's entry to the linked startup code, before stripping."""
+    require(symtab is not None, "expected the unstripped XNU symbol table")
+    syms, count, strings, size = symtab
+    require(syms + count * 16 <= len(data) and strings + size <= len(data),
+            "truncated XNU symbol table")
+    wanted = {b"__start", b"_start_first_cpu", b"_arm_init"}
+    limit = max(map(len, wanted)) + 1
+    found = {}
+    for i in range(count):
+        idx, kind, section, _, value = struct.unpack_from("<IBBHQ", data, syms + i * 16)
+        if kind & 0xee != 0x0e or not section or idx >= size:  # N_SECT, not STAB
+            continue
+        at = strings + idx
+        end = data.find(b"\0", at, min(at + limit, strings + size))
+        if end > at:
+            name = bytes(data[at:end])
+            if name in wanted:
+                found[name] = value
+    require(found.keys() == wanted and found[b"__start"] == entry,
+            "native entry does not match XNU startup symbols")
+    # arm_vm_init() asserts these segments are adjacent for a standalone kernel.
+    layout = {name: (va, end, backed, prot, off) for va, end, backed, prot, name, off in segments}
+    require({b"__TEXT", b"__DATA_CONST", b"__TEXT_EXEC"} <= layout.keys(),
+            "missing XNU bootstrap segments")
+    text, const, code = (layout[n] for n in (b"__TEXT", b"__DATA_CONST", b"__TEXT_EXEC"))
+    require(text[4] == 0 and text[1] == const[0] and const[1] == code[0],
+            "invalid XNU bootstrap segment layout")
+    require(code[3] & 4 and all(code[0] <= pc <= code[2] - 4 and pc % 4 == 0 for pc in found.values()),
+            "XNU startup outside __TEXT_EXEC")
+    instruction, = struct.unpack_from("<I", data, code[4] + entry - code[0])
+    # AArch64 B immediate uses a signed 26-bit displacement in words.
+    delta = ((instruction & 0x1ffffff) - (instruction & 0x2000000)) * 4
+    require(instruction >> 26 == 5 and entry + delta == found[b"_start_first_cpu"],
+            "__start does not branch to start_first_cpu")
+
+
 def validate_kernel(data):
     """Check the native XNU slice against the DarwinBoot ARM64 loader contract."""
     require(32 <= len(data) <= NATIVE_SIZE, "invalid kernel size")
@@ -104,6 +141,7 @@ def validate_kernel(data):
     pos, end, entry = 32, 32 + length, None
     require(end <= len(data) and 0 < count <= length // 8, "invalid load commands")
     segments = []
+    symtab = None
     for _ in range(count):
         require(pos + 8 <= end, "truncated load command")
         cmd, size = struct.unpack_from("<II", data, pos)
@@ -115,7 +153,10 @@ def validate_kernel(data):
             if span:
                 require(file_size <= span and off + file_size <= len(data) and va + span < 1 << 64,
                         "invalid kernel segment")
-                segments.append((va, va+span, va+file_size, prot, name.rstrip(b"\0")))
+                segments.append((va, va+span, va+file_size, prot, name.rstrip(b"\0"), off))
+        elif cmd == 2:
+            require(size == 24 and symtab is None, "invalid LC_SYMTAB")
+            symtab = struct.unpack_from("<4I", data, pos+8)
         elif cmd == 5:
             require(entry is None and size == 288 and struct.unpack_from("<II", data, pos+8) == (6, 68),
                     "expected one ARM64 LC_UNIXTHREAD")
@@ -124,14 +165,15 @@ def validate_kernel(data):
     require(pos == end and segments and entry is not None and entry % 4 == 0, "invalid kernel entry")
     segments.sort()
     require(all(a[1] <= b[0] for a, b in zip(segments, segments[1:])), "overlapping kernel segments")
-    require(any(a <= entry < backed and prot & 4 for a, _, backed, prot, _ in segments),
+    require(any(a <= entry < backed and prot & 4 for a, _, backed, prot, _, _ in segments),
             "entry outside executable file data")
     base = segments[0][0]
     require(base % 4096 == 0 and base + (256 << 20) < 1 << 64 and
             segments[-1][1] - base <= 220 << 20, "kernel cannot fit the Darwin window")
-    require(any(a == VA and name == b"__TEXT" for a, _, _, _, name in segments) and
+    require(any(a == VA and name == b"__TEXT" for a, _, _, _, name, _ in segments) and
             b"Darwin Kernel Version 22.6.0" in data and b"m1721/xnu-8796.141.3/" in data,
             "expected m1721 Darwin 22.6.0 XNU 8796.141.3")
+    check_start(data, symtab, entry, segments)
     return entry
 
 
@@ -300,9 +342,7 @@ def build(fd, raw, adt, native=None):
     require(not second and 0 < rdsize <= 0x200000 and not raw[rdstart+rdsize:].strip(b"\0"),
             "unexpected extra component or ramdisk")
     require(raw[576:596] == android_id(original, ramdisk), "stock v0 component ID")
-    tree = decode_adt(adt)
-    require(tree["/device-tree/chosen"]["darwinboot-memory-size"] == struct.pack("<Q", 0x10000000),
-            "unexpected ADT memory window")
+    check_handoff(hw, decode_adt(adt), fdt)
     if native is None:
         linux = gzip.decompress(original[:-len(dtb)])
         offset, span, flags = struct.unpack_from("<QQQ", linux, 8)

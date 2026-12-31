@@ -74,6 +74,11 @@ def check_handoff(hw, adt, fdt):
     require((base, size) == (0x40000000, 3 << 30), "not the 3 GiB m1721")
     require(chosen["dram-base"] == struct.pack("<Q", base) and
             chosen["dram-size"] == struct.pack("<Q", size), "DRAM translation failed")
+    require(top + "/chosen/memory-map" in adt, "missing XNU memory map node")
+    require(len(chosen["random-seed"]) >= 64 and any(chosen["random-seed"][:64]),
+            "XNU requires 64 bytes of boot entropy")
+    require(chosen["darwinboot-memory-size"] == struct.pack("<Q", 256 << 20),
+            "unexpected ADT memory window")
     previous = base
     slots = reservations(hw, fdt)
     require(len(slots) == 7, "fixed reservation count changed")
@@ -90,10 +95,13 @@ def check_handoff(hw, adt, fdt):
     for i, mpidr in enumerate([0, 1, 2, 3, 256, 257, 258, 259]):
         cpu = adt[f"{top}/cpus/cpu{i}"]
         require(cpu["reg"] == struct.pack("<I", mpidr), f"cpu{i} affinity")
+        require(cpu["device_type"] == b"cpu\0" and
+                cpu["state"] == (b"running\0" if i == 0 else b"waiting\0"), f"cpu{i} state")
         require(cpu["timebase-frequency"] == struct.pack("<I", 19200000), "timer clock")
     require(adt[top + "/psci"]["method"] == b"smc\0", "wrong PSCI conduit")
     io = top + "/arm-io"
     child, start, span = struct.unpack("<QQQ", adt[io]["ranges"])
+    require(child == 0 and start != 0, "XNU requires a nonzero arm-io physical base")
     for name, first_reg in {"intc": 0xb000000, "sdcc1": 0x7824900, "qup3": 0x78b7000,
                             "uart": 0x78af000, "tlmm": 0x1000000, "mdss": 0x1a00000}.items():
         device = adt[io + "/" + name]

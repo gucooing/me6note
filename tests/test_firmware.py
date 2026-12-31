@@ -55,9 +55,35 @@ class FirmwareTests(unittest.TestCase):
             pack.validate_kernel(image)
         version = b"Darwin Kernel Version 22.6.0: m1721/xnu-8796.141.3/fixture"
         image[512:512+len(version)] = version
-        self.assertEqual(pack.validate_kernel(image), pack.VA + 4096)
+        with self.assertRaisesRegex(ValueError, "symbol table"):
+            pack.validate_kernel(image)
+
+    def test_native_startup(self):
+        # Three adjacent segments plus the entry and defined Mach-O symbols.
+        image = bytearray(0xc100)
+        pc = pack.VA + 0x8000
+        thread = 32 + 3 * 72
+        symtab = thread + 288
+        struct.pack_into("<8I", image, 0, 0xfeedfacf, 0x100000c, 0, 2, 5, symtab + 24 - 32, 1, 0)
+        for i, name in enumerate((b"__TEXT", b"__DATA_CONST", b"__TEXT_EXEC")):
+            off = i * 0x4000
+            prot = 5 if i == 2 else 1
+            struct.pack_into("<II16s4Q4I", image, 32 + 72*i, 0x19, 72, name, pack.VA + off,
+                             0x4000, off, 0x4000, prot, prot, 0, 0)
+        struct.pack_into("<4I", image, thread, 5, 288, 6, 68)
+        struct.pack_into("<Q", image, thread+272, pc)
+        strings = b"\0__start\0_start_first_cpu\0_arm_init\0"
+        struct.pack_into("<6I", image, symtab, 2, 24, 0xc000, 3, 0xc040, len(strings))
+        for i, name in enumerate((b"__start", b"_start_first_cpu", b"_arm_init")):
+            struct.pack_into("<IBBHQ", image, 0xc000 + i*16, strings.index(name), 0x0f, 1, 0, pc+i*4)
+        image[0xc040:0xc040+len(strings)] = strings
+        version = b"Darwin Kernel Version 22.6.0: m1721/xnu-8796.141.3/fixture"
+        image[1024:1024+len(version)] = version
+        struct.pack_into("<I", image, 0x8000, 0x14000001)
+        self.assertEqual(pack.validate_kernel(image), pc)
         for offset, value in ((8, 2), (12, 12), (20, 8), (36, 73), (80, len(image)+1),
-                              (92, 1), (112, 0), (116, 67), (376, 3)):
+                              (32+144+60, 1), (thread+8, 0), (thread+12, 67), (thread+272, 3),
+                              (symtab+12, 100), (0xc010, 0), (0x8000, 0x14000002), (0x8000, 0)):
             with self.subTest(offset=offset):
                 bad = image.copy()
                 struct.pack_into("<I", bad, offset, value)

@@ -165,6 +165,16 @@ pe_identify_machine(boot_args * bootArgs)
 	gPEClockFrequencyInfo.bus_clock_rate_num = gPEClockFrequencyInfo.bus_clock_rate_hz;
 	gPEClockFrequencyInfo.bus_clock_rate_den = 1;
 
+	/* A DT with an architectural timer need not describe the bus clock.
+	 * Keep unknown ratios at 0/1 without inventing a clock frequency. */
+	if (!gPEClockFrequencyInfo.bus_clock_rate_hz || !gPEClockFrequencyInfo.dec_clock_rate_hz) {
+		gPEClockFrequencyInfo.bus_to_cpu_rate_num = 0;
+		gPEClockFrequencyInfo.bus_to_cpu_rate_den = 1;
+		gPEClockFrequencyInfo.bus_to_dec_rate_num = 0;
+		gPEClockFrequencyInfo.bus_to_dec_rate_den = 1;
+		return;
+	}
+
 	gPEClockFrequencyInfo.bus_to_cpu_rate_num =
 	    (2 * gPEClockFrequencyInfo.cpu_clock_rate_hz) / gPEClockFrequencyInfo.bus_clock_rate_hz;
 	gPEClockFrequencyInfo.bus_to_cpu_rate_den = 2;
