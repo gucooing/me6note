@@ -6,12 +6,31 @@
     b .Lcopy
     nop
     .quad 0x80000
-    .quad FD_SIZE + (.Lpayload - .Lstart)
+    .quad LINUX_SPAN + 0x800000
     .quad 0xa
     .space 24
     .ascii "ARM\x64"
     .word 0
 .Lcopy:
+    // The return trampoline and the board BDS both use the measured LK layout.
+    adr x4, .Lstart
+    mov x5, #0x40080000
+    cmp x4, x5
+    b.ne .Llinux
+    mov x5, #0x43400000
+    cmp x0, x5
+    b.ne .Llinux
+    mrs x5, CurrentEL
+    cmp x5, #4
+    b.ne .Llinux
+    // Quiesce the MSM8953 APCS watchdog before decompression in SEC.
+    mov w4, #0xb010000
+    add w4, w4, #7, lsl #12
+    mov w5, #1
+    str wzr, [x4, #8]
+    str w5, [x4, #4]
+    str w5, [x4]
+    dsb sy
     adr x4, .Lpayload
     mov x5, #FD_BASE
     mov x6, #FD_SIZE
@@ -38,5 +57,88 @@
     dsb sy
     isb
     br x5
-.balign 16
+
+    // Fixed offset shared with M1721Boot.h. Only the probe supplies fields
+    // after the status word. A loader refusal returns its stage and status.
+.org 0x3f8
+    .ascii "M6RETURN"
+.Lreturn:
+    mov w16, w0
+    mov w17, w1
+    mov w18, w2
+    mov w19, w3
+    mov w20, w4
+    mov w21, w5
+    mov x0, #0x43400000
+    ldr w6, [x0, #4]
+    rev w6, w6
+    cmp w6, #0x200, lsl #12
+    b.hi .Llinux
+    cmp w6, #(.Lend-.Lkey+40)
+    b.lo .Llinux
+    add x6, x0, x6
+    sub x6, x6, #(.Lend-.Lkey)
+    add x7, x0, #40
+    adr x8, .Lkey
+.Lnext:
+    mov x9, #0
+.Lcompare:
+    ldrb w10, [x7, x9]
+    ldrb w11, [x8, x9]
+    cmp w10, w11
+    b.ne .Ladvance
+    add x9, x9, #1
+    cmp x9, #(.Lend-.Lkey)
+    b.ne .Lcompare
+    add x7, x7, #(.Lvalue-.Lkey)
+    mov w10, w16
+    bl .Lhex
+    lsr w9, w16, #24
+    cmp w9, #0x6d
+    b.ne .Llinux
+    mov w10, w17
+    bl .Lhex
+    mov w10, w18
+    bl .Lhex
+    mov w10, w19
+    bl .Lhex
+    mov w10, w20
+    bl .Lhex
+    mov w10, w21
+    bl .Lhex
+    b .Llinux
+.Ladvance:
+    add x7, x7, #1
+    cmp x7, x6
+    b.ls .Lnext
+.Llinux:
+    msr daifset, #15
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    dsb sy
+    ic iallu
+    dsb sy
+    isb
+    b .Lstart + 0x800000
+.Lhex:
+    mov w11, #8
+3:
+    lsr w12, w10, #28
+    cmp w12, #10
+    add w13, w12, #48
+    add w12, w12, #87
+    csel w12, w13, w12, lo
+    strb w12, [x7], #1
+    lsl w10, w10, #4
+    subs w11, w11, #1
+    b.ne 3b
+    add x7, x7, #1
+    ret
+.Lkey:
+    .ascii "androidboot.m6uefi="
+.Lvalue:
+    .ascii "00000000-00000000-00000000-00000000-00000000-00000000"
+.Lend:
+.org 0x1000
 .Lpayload:

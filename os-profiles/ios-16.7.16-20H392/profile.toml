@@ -1,7 +1,8 @@
-# D20AP identity and layout for host-side conversion. Kernel ABI work is pending.
+# D20AP identity for the Darwin 22 ARM64 target.
 [os]
 name = "ios-16.7.16-20H392"
 arch = "arm64"
+ios_version = "16.0"
 darwin = "22.6.0"
 xnu_version = "8796.141.3"
 xnu_revision = "1b191cb58250d0705d8a51287127505aa4bc0789"

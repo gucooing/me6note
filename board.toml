@@ -17,8 +17,7 @@ include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot",
 [kernel]
 defconfig = "m1721_defconfig"
 config_fragments = ["arch:configs/common.config", "soc:configs/msm8953.config"]
-# XNU platform changes are already present in vendor/xnu-8796.
-patch_series = []
+patch_series = []  # Disable the UniXNU profile default. XNU is already in-tree.
 
 [device_tree]
 source = "device:dts/m1721.dts"
@@ -53,6 +52,7 @@ title = "Meizu M6 Note"
 dram_size = "0xc0000000"
 
 [payload.adt]
+owned_memory_size = "0x10000000"
 chip_id = "8015"
 unique_chip_id = "required"
 

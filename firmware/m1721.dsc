@@ -51,11 +51,6 @@
   MemoryMapLib|m1721Pkg/Library/MemoryMapLib/MemoryMapLib.inf
   ConfigurationMapLib|m1721Pkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
   AcpiTableUpdateLib|BlackboltPkg/Library/AcpiTableUpdateLib/AcpiTableUpdateLib.inf
-  UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf
-  FdtLib|MdePkg/Library/BaseFdtLib/BaseFdtLib.inf
 
 [Components]
-  UniXNUPkg/Application/UniXNU/UniXNU.inf
-  UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
-  UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
   DarwinBootPkg/Driver/DarwinBoot.inf

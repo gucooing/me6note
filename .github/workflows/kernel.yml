@@ -5,8 +5,8 @@ on:
     branches: [main]
     paths:
       - .github/workflows/kernel.yml
-      - scripts/stage_armcpu.py
-      - cpu/**
+      - scripts/build_kernel.py
+      - drivers/ArmCpu/**
       - vendor/xnu-8796/**
       - configs/**
       - feeds.toml
@@ -44,14 +44,17 @@ jobs:
           python3 -c 'import pathlib, ziglang; print(pathlib.Path(ziglang.__file__).parent)' >> "$GITHUB_PATH"
       - name: Resolve pinned sources and check the vendored 8796 source
         run: python3 scripts/verify_port.py --fetch
-      - name: Compile XNU and staged ArmCpu without IPSW input
+      - name: Compile XNU and ArmCpu without IPSW input
         shell: bash
         run: |
           set -eo pipefail
-          base="$PWD/.local/ref/UniXNU"
-          python3 "$base/unixnu" build kernel -D "$PWD" --skip-prelink -j 3 \
-            --local-module "soc:msm8953=$PWD/.local/ref/UniXNU-msm8953-common" \
-            --local-module "driver:ArmCpu=$PWD/out/drivers/ArmCpu" 2>&1 | tee "$RUNNER_TEMP/m1721.log"
+          python3 scripts/build_kernel.py 2>&1 | tee "$RUNNER_TEMP/m1721.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: m1721-xnu-native
+          retention-days: 1
+          if-no-files-found: error
+          path: .local/ref/UniXNU/out/m1721/*/m1721/kernel/kernel.macho
       - name: Summarize the build stage
         if: always()
         shell: bash

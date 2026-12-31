@@ -1,0 +1,63 @@
+"""Build the tracked m1721 kernel with UniXNU's native-only workflow."""
+import argparse
+import os
+import sys
+
+from check_board import ROOT, OS, require
+from verify_port import BASE, SOC, KERNEL, check_vendored_kernel, run
+
+
+def kernel_reference():
+    # UniXNU clones a Git commit whose root must be xnu/. Expose the exact
+    # committed subtree in the build cache, without creating a repo in vendor/.
+    check_vendored_kernel()
+    relative = KERNEL.relative_to(ROOT).as_posix()
+    require(not run("git", "status", "--porcelain", "--", relative, capture=True).strip(),
+            "commit changes in vendor/xnu-8796 before building the kernel")
+    tree = run("git", "rev-parse", "HEAD:" + relative, capture=True).strip()
+    cache = ROOT / "out/xnu-input"
+    if not (cache / ".git").exists():
+        run("git", "clone", "--quiet", "--shared", "--no-checkout", ROOT, cache)
+    require(run("git", "-C", cache, "rev-parse", "--show-toplevel", capture=True).strip().replace("\\", "/")
+            == cache.as_posix(), "unexpected kernel cache")
+    # Identical trees have the same build identity even across CI runners.
+    env = os.environ.copy()
+    for role in ("AUTHOR", "COMMITTER"):
+        env.update({f"GIT_{role}_NAME": "m1721 build", f"GIT_{role}_EMAIL": "build@localhost",
+                    f"GIT_{role}_DATE": "2000-01-01T00:00:00+0000"})
+    revision = run("git", "-C", cache, "commit-tree", tree, "-m", "m1721 XNU input",
+                   env=env, capture=True).strip()
+    run("git", "-C", cache, "checkout", "-q", "--detach", revision)
+    require(run("git", "-C", cache, "rev-parse", "HEAD^{tree}", capture=True).strip() == tree,
+            "XNU build tree mismatch")
+    print(f"XNU upstream {OS['os']['xnu_revision']}, device tree {tree}, build {revision}")
+    return cache, revision
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-only", action="store_true")
+    args = parser.parse_args()
+    sys.path.insert(0, str(BASE / "scripts"))
+    from unixnu import cli, feeds, kernel
+
+    cache, revision = kernel_reference()
+    options = cli.parser().parse_args([
+        "build", "kernel", "-D", str(ROOT), "--skip-prelink", "-j", "3",
+        "--local-module", f"soc:msm8953={SOC}", "--local-module", f"refer:xnu={cache}",
+    ])
+    ctx = cli.Context(options)
+    # Keep the Apple revision in the OS profile. The build shell verifies the
+    # commit of the local source it actually compiles, including device edits.
+    ctx.board["os"]["xnu_revision"] = revision
+    modules = feeds.resolve(ctx)
+    require(modules["refer", "xnu"].path == cache, "UniXNU selected a different kernel")
+    env = kernel.version_env(modules, ctx)
+    require(env["UNIXNU_XNU_COMMIT"] == revision and env["UNIXNU_XNU_VERSION"] == OS["os"]["xnu_version"],
+            "kernel reference and toolchain inputs disagree")
+    if not args.check_only:
+        cli.cmd_build(ctx)
+
+
+if __name__ == "__main__":
+    main()

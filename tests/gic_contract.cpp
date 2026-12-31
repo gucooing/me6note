@@ -1,4 +1,4 @@
-#include "../cpu/M1721Gic.h"
+#include "../drivers/ArmCpu/M1721Gic.h"
 using namespace M1721Gic;
 
 static_assert(matches(0, 0x1000000, 0xb000000, 0xa000000, 4096, 0xa002000, 4096));
