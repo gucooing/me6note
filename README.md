@@ -19,9 +19,11 @@
 | OS | 按 UUID `CA538815-24C1-4EB7-9295-4D7B0F5BB9EE` 挂载为根卷 | 两个检查点均无快照和封印，当前事务号 257 |
 | Cryptex1,SystemOS | 已发布为独立卷，包含 dyld 共享缓存 | 事务号 24，已封印，文件系统树根摘要与原包一致 |
 
-实屏显示 APFS 找不到默认根快照，随后报告 `booting xid: 0` 和 `root hash authentication is required`。抹除安装与升级安装使用同一份 OS。两者都提供目标根哈希和安装元数据，均未提供已封印的根快照。SystemOS 的封印只覆盖它自己的内容。
+[同版本的其他移植](docs/hardware.md#其他机型的根卷)采用了不同的根卷布局和验证方式。实屏显示本机 APFS 找不到默认根快照，随后报告 `booting xid: 0` 和 `root hash authentication is required`。抹除安装与升级安装使用同一份 OS。两者都提供目标根哈希和安装元数据，均未提供已封印的根快照。SystemOS 的封印只覆盖它自己的内容。
 
 [Apple 安装授权](https://support.apple.com/guide/security/secure-software-updates-secf683e0b36/web)还会核对设备 ECID 和启动组件。目前没有找到适用于 m1721 的授权途径。实屏的 `EAUTH` 只表明挂载后的根卷认证失败，不能由此推断设备授权服务器的响应。
+
+如果已有原包和展开的镜像，用 `python scripts/apfs_seal.py --require-sealed-root` 就能复核当前阻塞点，无需连接手机。退出码 3 表示缺少封印或快照。下文的临时启动步骤可复现实机挂载和认证结果。
 
 ## 准备工具和产物
 
@@ -53,7 +55,7 @@ python scripts/apfs_seal.py --ipsw "$ipsw"
 python scripts/check_dyld.py --ipsw "$ipsw" --fetch
 ```
 
-[卷检查](scripts/apfs_seal.py)从 OS 解压 `/sbin/launchd` 和 `/usr/lib/dyld`。两个文件的 91 条安装摘要、347 个代码页和原包信任缓存中的 CDHash 均匹配。默认退出码表示检查是否执行成功。加 `--require-sealed-root` 后，缺少封印或快照时返回 3。实机认证以 XNU 的结果为准。
+[卷检查](scripts/apfs_seal.py)从 OS 解压 `/sbin/launchd` 和 `/usr/lib/dyld`。两个文件的 91 条安装摘要、347 个代码页和原包信任缓存中的 CDHash 均匹配。默认退出码只表示检查是否执行成功。实机认证以 XNU 的结果为准。
 
 [共享缓存检查](scripts/check_dyld.py)首次用 `--fetch` 获取固定版本的 [libzbitmap](https://github.com/eafer/libzbitmap)，以后可离线运行。SystemOS 的 44 份 ARM64 缓存文件包含 2,705 个镜像，203,204 个 APFS 数据页和 202,780 个签名覆盖的代码页全部匹配。这些结果来自主机，手机尚未执行这些文件。
 
@@ -83,6 +85,6 @@ fastboot boot out/m1721-xnu-ram.img
 映射命令默认使用 XNU 的[四页分组](docs/hardware.md#虚拟内存页与代码签名)，也可显式指定 `--vm-16k`。实屏显示 `VM page 16 KiB, TG0=0 TG1=2`。可按需使用以下选项。
 
 - `--vm-4k` 将虚拟内存页切回 4 KiB，仅用于内核诊断。该配置不支持原包共享缓存的 16 KiB 代码页。两种配置均保留根卷认证和原始代码签名检查。
-- `--ramoops` 启用保留内存控制台。固件报告支持 PSCI 重启时，内核才会在 `MACH Reboot` 后等 15 秒请求复位。请拍下末屏，若 30 秒后仍停在原处，可长按电源键返回 Android。Android 就绪后，在下一次生成 ADT 前运行 `python scripts/read_console.py`。冷启动可能丢失日志，详见[日志与地址定位](docs/hardware.md#定位内核异常)。
+- `--ramoops` 启用保留内存控制台。本机报告 `SYSTEM_RESET feature=-1`，内核会保留末屏。拍下日志后长按电源键可返回 Android。Android 就绪后，在下一次生成 ADT 前运行 `python scripts/read_console.py`。冷启动可能丢失日志，详见[日志与地址定位](docs/hardware.md#定位内核异常)。
 
 如需单独排查 SDCC1，手动触发 XNU 构建并选中 `standalone`。该模式使用源码 CoreCrypto，只提供两个 BSD 设备。使用单独目录中的 `m1721-xnu-native/kernel.macho` 直接打包，跳过预链接步骤。
