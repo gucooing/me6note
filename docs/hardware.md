@@ -15,22 +15,71 @@
 | `m1721: corecrypto and kernel PRNG registered before IOKit` | 源码构建的 CoreCrypto 已执行启动自检，内核已检查随机数生成器和所需回调 |
 | `m1721: prelinked corecrypto and kernel PRNG registered` | 原包 CoreCrypto 已通过内核注册检查，IOKit 可以开始计算平台 UUID |
 | `IONVRAM.cpp`、`IONVRAMCHRPHandler` | IOKit 已读到设备树并解析内存中的 NVRAM 数据 |
+| `Security policy loaded: AppleImage4` | AppleImage4 注册了安全策略。此时尚未验证根卷 |
+| `apfs_module_start`、`apfs_sysctl_register` | 原包 APFS 扩展开始运行并注册 sysctl |
 | `m1721: CPU0 registered, GICv2 enabled` | [ArmCpu](../drivers/ArmCpu/ArmCpu.cpp) 已注册启动核并启用 GICv2。行尾的计数是采样值，单次读数不能证明计时器持续工作 |
+| `m1721: XNU ramoops … online` | 日志区头和 PSCI 调用方式检查通过，已启用内存日志和重启回调 |
+| `XNU managed memory 1280 MiB` | XNU 确认了内存窗口。带页大小输出的内核还会打印虚拟内存页大小和 TCR_EL1 的 TG0、TG1 |
+| `com.apple.AppleFSCompressionTypeZlib load succeeded` | 原包解压扩展已经加载，实际读取压缩文件还需单独确认 |
 | `SDCC1 eMMC 61071360 sectors` | 控制器已完成初始化，卡的 EXT_CSD 容量和当前访问区域符合本机 |
 | `OS GPT, NXSB and APFS System UUID verified` | XNU 从 eMMC 读回 OS 分区表、容器头和真实系统卷超级块，并核对了对应块的 SHA-256 |
 | `SystemOS NXSB and both disk tails verified` | SystemOS 容器起点和两个文件的末块都可读 |
 | `disk init=0` | 两个只读 BSD 设备已建立。可比较本行与 CPU0 注册时的计时器计数 |
 | `OS registered`、`SystemOS registered` | 两个块设备已调用 `registerService`，仍需检查上层服务 |
 | `m1721: IOMedia`、`m1721: AppleAPFSVolume` | 系统已发布相应的磁盘、分区或卷。只有 System 卷 UUID 符合根匹配条件，才可能继续挂载 |
-| `Waiting on ... IOMedia` 或 `Still waiting for root device` | BSD 正在等待满足条件的根设备。挂载系统卷并执行 `launchd` 后才能确认进入 iOS 用户空间 |
+| `Waiting on ... IOMedia` | BSD 正在等待根设备。后续出现 `Got boot device` 表示已完成匹配 |
+| `BSD root`、`apfs: mountroot called!` | 内核已选定设备并开始挂载。磁盘编号可能随探测顺序改变 |
+| `rootvp not authenticated after mounting` | 挂载和根目录查找成功，挂载后的根卷认证失败。尚未执行 `launchd` |
 
-实机已确认 CoreCrypto 自检、CPU0 注册和只读磁盘初始化成功。计时器中断从 1 增至 122。屏幕显示 `/dev/m6os` 和 `/dev/m6systemos` 都已上线，随后等待的 UUID 与原版 APFS System 卷一致。
+实机 1280 MiB 配置下，CPU0 注册和 `disk init=0` 两个采样点的计时器中断计数从 26 增至 91。IOStorageFamily 识别了 OS 的 GPT 分区和 SystemOS 的裸容器。APFS 发布两个卷后，[IOFindBSDRoot](../vendor/xnu-8796/iokit/bsddev/IOKitBSDInit.cpp) 按 UUID 选中 `SydneyUpdate20H392.D20D201OS`。实屏记录的 `disk2s1`（主设备号 13，次设备号 4）只用于对照该次日志。
 
-若末屏显示 `Failed to mount root device`，检查 [IOFindBSDRoot](../vendor/xnu-8796/iokit/bsddev/IOKitBSDInit.cpp) 的等待条件。本机在 `IOService::waitForService` 超时后触发 panic，尚未拿到根卷对应的 IOKit 服务。若匹配条件显示 `Apple_HFS`，应检查本次 ADT 的 `/chosen/root-matching`。
+### 挂载与认证
+
+[`bsd_init`](../vendor/xnu-8796/bsd/kern/bsd_init.c#L860) 等待 `vfs_mountroot()` 成功，取得 `VFS_ROOT` 并设置根目录后才调用 `FSIOC_KERNEL_ROOTAUTH`。实机停在[该调用的错误分支](../vendor/xnu-8796/bsd/kern/bsd_init.c#L925)，返回 [`EAUTH`（80）](../vendor/xnu-8796/bsd/sys/errno.h)。日志同时报告找不到默认根快照，`booting xid: 0`。OS 的事务号 257 不能用作快照号。
+
+运行 `python scripts/apfs_seal.py` 可在主机独立复核两个卷。它核对 APFS 元数据校验和、快照树和卷标识。对于已封印的卷，检查器按事务号解析卷对象映射，读取完整性对象和文件系统树根块，比对树根块的 SHA-256、完整性对象和对应的原包根哈希。该检查只覆盖所读元数据，不验证整棵树或 Apple 签名。
+
+| 卷 | UUID | 快照数 | 封印与完整性对象 |
+| --- | --- | --- | --- |
+| OS | `CA538815-24C1-4EB7-9295-4D7B0F5BB9EE` | 0 | 未设置封印位，完整性对象 ID 为 0 |
+| SystemOS | `50A2C063-4499-4960-A8ED-EEB276A2B550` | 0 | 已设置封印位，完整性对象 ID 为 1201，树根摘要一致 |
+
+抹除安装和升级安装的 `OS`、`Ap,SystemVolumeCanonicalMetadata`、`SystemVolume` 路径和摘要相同。后两项都标记为需要个性化。原包的 `.mtree` 包含 `digest.db` 和 `mtree.txt`，`.root_hash` 包含目标根哈希。安装时还要生成[签名系统卷](https://support.apple.com/guide/security/signed-system-volume-security-secd698747c9/web)。[Apple 的安装授权](https://support.apple.com/guide/security/secure-software-updates-secf683e0b36/web)绑定设备 ECID 与启动组件。本机使用测试标识和自编译 XNU，无法据此获得 iPhone 的安装授权。
+
+### 启动文件
+
+[文件检查器](../scripts/apfs_boot_files.py)从 OS 的目录定位文件，读取 `com.apple.decmpfs` 和 `com.apple.ResourceFork`，按类型 4 解压。[安装元数据检查](../scripts/install_metadata.py)从原包 `msys` 读取 `mtree.txt` 和 `digest.db`，按文件路径、inode 和资源分支 ID 匹配。每条摘要最多覆盖 16 KiB，末块补零到 4 KiB 边界。[代码页检查](../scripts/code_directory.py)则按 Mach-O 的 `codeLimit` 截止，末页不补零。两个程序的虚拟地址、段大小和文件偏移均按 16 KiB 对齐。两种检查都在主机执行。
+
+| 路径 | 解压后字节数 | Mach-O 类型 | 安装摘要 | 4 KiB 代码页 |
+| --- | ---: | --- | ---: | ---: |
+| `/sbin/launchd` | 541,600 | `MH_EXECUTE` | 34 | 127 |
+| `/usr/lib/dyld` | 922,912 | `MH_DYLINKER` | 57 | 220 |
+
+[本地预链接](../scripts/storage_prelink.py)选取 D20AP 的 AppleFSCompressionTypeZlib。原包执行段、`IOBSD` 匹配条件、十项注册表和资源分支回调均已核对。类型 4 和 14 都有对应的注册项。实屏确认该扩展加载成功，实际文件解压仅在主机验证。
+
+### 虚拟内存页与代码签名
+
+运行 `python scripts/check_dyld.py --fetch` 可核对 SystemOS 的 `/System/Library/Caches/com.apple.dyld`。检查器沿 APFS 哈希树和物理区段树读取 44 份 ARM64 文件，使用 [libzbitmap](https://github.com/eafer/libzbitmap/tree/2fcb0809f5879697c6f97df8058e9f7b1df96e0d) 解压类型 14 的两个 `dyldlinkedit` 文件和符号文件。
+
+- 逻辑数据共 3,329,294,336 字节，203,204 个 16 KiB 页与 APFS 摘要一致。其中 202,780 页还与 [CodeDirectory](../vendor/xnu-8796/osfmk/kern/cs_blobs.h#L209) 的代码摘要一致。签名区本身不在代码页计数内。
+- 42 份子缓存与主缓存的 UUID 和地址表一致。51 段运行时映射位于 `0x180000000–0x22acf8000`，最大滑动量 `0x55304000`，符合 [ARM64 共享区](../vendor/xnu-8796/osfmk/mach/shared_region.h)。2705 个镜像中包含 launchd 直接依赖的 libSystem.B 和 libobjc.A，以及 libdyld、libdispatch 和 libsystem_kernel。
+- 启动文件和共享缓存的 CDHash 分别存在于原包的 `StaticTrustCache` 和 `Cryptex1,SystemTrustCache`。主机只核对内容与清单的一致性，不能由此推断系统已获得安装授权或手机已执行文件。
+
+[XNU 8796](../vendor/xnu-8796/bsd/kern/ubc_subr.c#L374) 接受 4 KiB 或当前虚拟内存页大小的代码签名。默认 4 KiB 虚拟内存页无法直接处理共享缓存的 16 KiB CodeDirectory。这个限制出现在加载用户程序时，独立于根卷认证。
+
+映射时加 `--vm-16k`，使 [arm_init](../vendor/xnu-8796/osfmk/arm/arm_init.c#L395) 在 VM 初始化前选用 [XNU 原生的四项页表映射](../vendor/xnu-8796/osfmk/arm/pmap/pmap.c#L614)。Cortex-A53 仍使用 4 KiB 硬件页。打包器检查所有非空段的虚拟起止地址和内核支持标记。屏幕应显示 `VM page 16 KiB, TG0=0 TG1=2`。预链接文件可在两种配置之间复用，切换时重新映射和打包。
 
 ### 定位内核异常
 
-保留屏幕上第一行异常、末尾寄存器和这次运行的未剥离 `kernel.macho`。`MACH Reboot` 表示内核请求重启。若画面停留，长按电源键返回 Android。
+保留第一行异常、末尾寄存器、本次 `kernel.macho`、`storage-input.macho` 和 ADT。`MACH Reboot` 表示内核请求重启。若画面停留，长按电源键返回 Android。
+
+`python scripts/map_storage.py --ramoops` 会比对运行中 Android 的模块参数。按[本机内核的分区顺序](https://github.com/meizucustoms/android_kernel_meizu_m1721/blob/38d4f18dec052015e93ee93bdf224ec4beed0fe7/fs/pstore/ram.c#L641-L657)，控制台占 `0x9ff77000–0x9fff7000`，长度 512 KiB，未启用 ECC。[控制台](../vendor/xnu-8796/osfmk/console/m1721_ramoops.h)只向符合原有格式的环形缓冲区追加，不写转储、ftrace、pmsg 或磁盘。若头部无效，保留实屏输出。
+
+启用成功后，重启回调在 `MACH Reboot` 后保留约 15 秒画面，再通过 SMC 请求 PSCI SYSTEM_RESET。Android 恢复后运行 `python scripts/read_console.py`。若已重新生成 ADT，使用 `--adt` 指定原件。[读回工具](../scripts/read_console.py)按本次随机标签筛选 pstore 和 Android 的 `SYSTEM_LAST_KMSG`。
+
+实机能显示 `XNU ramoops … online`。Android 的主电源芯片 SID0 记录了 `KPDPWR_N (Long Power Key hold)` 和硬复位冷启动，两个日志来源都未保留该次输出。需要验证自动重启时，保留末屏照片，在 `MACH Reboot` 后至少等 30 秒再手动复位。Android 内核启用 `CONFIG_QCOM_PRESERVE_MEM`，其[重启流程](https://github.com/meizucustoms/android_kernel_meizu_m1721/blob/38d4f18dec052015e93ee93bdf224ec4beed0fe7/drivers/power/reset/msm-poweroff.c#L284-L322)会另行配置 PMIC 热复位。XNU 只发 PSCI 请求。
+
+读回工具把当前 Android 的 SID0 上下电原因输出到标准错误，标准输出只包含与 ADT 标签匹配的 XNU 日志。跨多次启动回查时，SID0 只代表最近一次复位。
 
 DarwinBoot 采用内核的链接虚拟基址。在安装了 LLVM 的电脑上，将 `$pc` 换成屏幕上的完整十六进制地址。若 `lr` 是 ARM64 函数调用的返回地址，将 `$call` 换成 `lr - 4` 的十六进制结果。
 
@@ -45,6 +94,8 @@ llvm-symbolizer --obj=.local/artifacts/m1721/kernel.macho --print-address --pret
 - Linux 使用的 FDT 保留手机原始启动参数。XNU 的 ADT 由 [m1721.dts](../dts/m1721.dts) 单独生成。GIC 和 TLMM 的 `AAPL,phandle` 与各自的 `phandle` 必须一致。每个 `interrupt-parent` 应能指向唯一的控制器，`interrupts` 长度须符合该控制器的 `#interrupt-cells`。
 - 独立内核没有预链接的原机扩展。[启动代码](../vendor/xnu-8796/osfmk/kern/startup.c)先运行 `SYSCTL`，然后执行 `PE_init_iokit`，最后才进入 `EARLY_BOOT`。CoreCrypto 在 `SYSCTL` 末尾注册，供 [IOPlatformExpertDevice](../vendor/xnu-8796/iokit/Kernel/IOPlatformExpert.cpp) 根据 `/chosen` 的两个测试标识生成平台 UUID。
 - 预链接内核由 `InitIOKit` 读取扩展清单，加载原包 CoreCrypto。`ConfigureIOKit` 调用前必须已有密码学回调和内核随机数生成器。两种模式都要求完整启动自检。
+- [设备树检查器](../scripts/check_board.py)对照 D20AP 的 DeviceTree 和恢复清单，检查启动类型、摘要算法、平台字段和系统版本。每次生成新 ADT 都使用独立的 8 字节本地随机数，将 SHA-384 摘要放入唯一的 `/chosen/manifest-properties/BNCH`。
+- [映射工具](../scripts/map_storage.py)核对 `SystemVolume` 的 SHA-384，提取 `isys` 的 208 字节载荷到 `/chosen/system-volume-auth-blob`。[打包器](../scripts/pack_firmware.py)为固件、内核和指定恢复组件生成本地清单，`boot-manifest-hash` 为清单的 SHA-384。该清单没有 Apple 签名，`system-trusted` 保持为 0。
 - 诊断镜像 `out/m1721-darwin-ram.img` 使用独立的 4 MiB 卷。只有它会通过 Linux 回传 `ro.boot.m6uefi`。首字段 `6d172101` 表示[交接程序](../probe/darwin.S)通过参数检查，后五个字段依次是物理基址、内存长度、ADT 长度、视频地址和计时器频率，均为十六进制。
 
 ## 内存边界
@@ -59,7 +110,7 @@ llvm-symbolizer --obj=.local/artifacts/m1721/kernel.macho --print-address --pret
 | `0x90001000–0x91400000` | 开机显示保留区 |
 | `0x9c000000–0x9c300000` | 搬运后的 UEFI FD |
 | `0x9ff00000–0xa0000000` | Android pstore，保留 |
-| `0xa8000000–0xc0000000` | 384 MiB 独立内存池，供 DarwinBoot 申请 256 MiB 连续窗口 |
+| `0xa8000000–0x100000000` | 1408 MiB 内存池。DarwinBoot 申请连续的 1280 MiB，余下 128 MiB 供对齐和固件分配 |
 
 Android v0 镜像头使用基址 `0x80000000` 和 2048 字节分页，运行地址以 LK 实测为准。用于生成 ADT 的精简 DTB 不能替代手机原始 DTB。[内存映射](../firmware/MemoryMapLib.c)和[主机检查](../scripts/stage_firmware.py)共同约束分配范围。
 
@@ -92,4 +143,10 @@ SDCC1 的 SDHCI 寄存器位于 `0x07824900`，MCI 核心位于 `0x07824000`，�
 
 ## 参考资料
 
-[同芯片 daisy 的 iOS 16 移植](https://github.com/d0pply/unixnu-daisy-ios16)和 [vince](https://github.com/zjh3215588/unixnu-vince)用于对照启动、显示和内核构建。[m1721 的 postmarketOS 配置](https://github.com/ReMeizu/meizu-m1721-pmaports)与 [Android 板级配置](https://github.com/meizucustoms/android_device_meizu_m1721)用于核对本机硬件。屏幕行距、触控、内存和分区边界以本机采集值为准。
+- [Orange Pi 5 的 RK3588 移植](https://github.com/Ken-u/UniXNU-orangepi5/blob/729ba25f4d67225ff3853ba1e435b95af97e59e3/porting.toml#L113-L133)提供了按 UEFI 最大连续空闲区选择窗口的方法。m1721 的 XNU 8796 只管理一段连续内存。
+- [Reno11 的 MT6896 移植](https://github.com/daoli886/UniXNU-pjh110/blob/45293110c53d3518eae0d8234d35f2060599677b/porting.toml#L17)记录了缺少 SystemOS 时 dyld 找不到 libSystem 的现象。本项目按 D20AP 的 UUID 独立检查共享缓存。
+- [Galaxy S9 的 Exynos 9810 移植](https://github.com/Scion-Project/scion-starlte/blob/ed8ee70146a311e196085aaf62a0c598cd65fa77/README.md#L376-L396)提供了实屏和保留内存日志的对照方法。两款手机的复位控制器和日志区地址各不相同。
+
+- 同为 MSM8953、3 GiB / 32 GB 的 [daisy 实机记录](https://github.com/d0pply/unixnu-daisy-ios16/blob/71247e820ff148e39d0eda59af52bdfcfafc6163/docs/ramoops_ios64.txt#L57-L116)可对照文件解压、卷发现和 `launchd` 输出。它使用 D22AP，日志记录了根卷认证错误。其用户空间运行结果不能证明 D20AP 通过了原版认证。
+- [UniXNU 的根卷检查](https://github.com/UniXNU/UniXNU/blob/259c9acd044f58fecffc9ff9d530de89bfdf34a5/scripts/check-original-apfs-root-checkpoints.py#L74-L79)区分了挂载成功和认证失败。[小米 6 构建配置](https://github.com/BLA-J/unixnu-sagit-build)与本机使用同一份 iPhone10,1 恢复包。
+- [vince](https://github.com/zjh3215588/unixnu-vince)用于对照同芯片的启动和显示。[m1721 的 postmarketOS 配置](https://github.com/ReMeizu/meizu-m1721-pmaports)与 [Android 板级配置](https://github.com/meizucustoms/android_device_meizu_m1721)用于核对硬件。屏幕行距、触控、内存与分区边界以本机采集值为准。
