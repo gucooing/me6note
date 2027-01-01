@@ -652,7 +652,11 @@ bool ArmCpu::start (IOService *provider)
   if (!bootInitialized) { initCPU (true); }
   if (gIsGicV2 && armcpu_gic_ready) {
     m1721ConsoleStart ();
-    IOLog ("m1721: XNU managed memory %llu MiB\n", static_cast<unsigned long long> (max_mem >> 20));
+    uint64_t tcr;
+    __asm__ volatile ("mrs %0, tcr_el1" : "=r" (tcr));
+    IOLog ("m1721: XNU managed memory %llu MiB, VM page %u KiB, TG0=%u TG1=%u\n",
+           static_cast<unsigned long long> (max_mem >> 20), static_cast<unsigned> (PAGE_SIZE >> 10),
+           static_cast<unsigned> ((tcr >> 14) & 3), static_cast<unsigned> ((tcr >> 30) & 3));
     IOLog ("m1721: CPU%u registered, GICv2 enabled, timer IRQs=%llu\n", logicalId, armcpu_timer_interrupts);
   }
   registerService ();

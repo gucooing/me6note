@@ -155,7 +155,7 @@ def check_start(data, symtab, entry, segments, *, storage=False):
     return found[b"_m1721_require_default_post" if storage else b"_source_corecrypto14_bootstrap"]
 
 
-def validate_kernel(data, *, storage_input=False):
+def validate_kernel(data, *, storage_input=False, grouped=False):
     """Check the native XNU slice against the DarwinBoot ARM64 loader contract."""
     require(32 <= len(data) <= NATIVE_SIZE, "invalid kernel size")
     magic, cpu, subtype, kind, count, length = struct.unpack_from("<6I", data)
@@ -197,6 +197,9 @@ def validate_kernel(data, *, storage_input=False):
     require(pos == end and segments and entry is not None and entry % 4 == 0, "invalid kernel entry")
     segments.sort()
     require(all(a[1] <= b[0] for a, b in zip(segments, segments[1:])), "overlapping kernel segments")
+    if grouped:
+        require(b"m1721-vm-page-size\0" in data and all((a | end_va) % 16384 == 0
+                for a, end_va, *_ in segments), "need a 16 KiB aligned m1721 VM kernel")
     require(any(a <= entry < backed and prot & 4 for a, _, backed, prot, _, _ in segments),
             "entry outside executable file data")
     base = segments[0][0]
@@ -419,17 +422,20 @@ def build(fd, raw, adt, native=None):
     require(not second and 0 < rdsize <= 0x200000 and not raw[rdstart+rdsize:].strip(b"\0"),
             "unexpected extra component or ramdisk")
     require(raw[576:596] == android_id(original, ramdisk), "stock v0 component ID")
-    if native is not None and "m1721-os-map" in decode_adt(adt)["/device-tree/chosen"]:
+    chosen = decode_adt(adt)["/device-tree/chosen"]
+    grouped = "m1721-vm-page-size" in chosen
+    if native is not None and "m1721-os-map" in chosen:
         adt = bind_boot_manifest(adt, fdt, fd, native)
     check_handoff(hw, decode_adt(adt), fdt)
     if native is None:
+        require(not grouped, "16 KiB VM pages need a native kernel")
         linux = gzip.decompress(original[:-len(dtb)])
         offset, span, flags = struct.unpack_from("<QQQ", linux, 8)
         require(offset == 0x80000 and flags == 10 and len(linux) <= span, "unexpected Linux header")
         code, payload, size = compile_entry(span), probe_macho(), DISK_SIZE
         simulate(code, fd, payload, adt)
     else:
-        entry = validate_kernel(native)
+        entry = validate_kernel(native, grouped=grouped)
         print(f"Native XNU entry {entry:#x}, SHA256 {hashlib.sha256(native).hexdigest()}")
         code, payload, size = compile_entry(), native, NATIVE_SIZE
         linux = b""

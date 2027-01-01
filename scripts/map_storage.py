@@ -116,6 +116,8 @@ def main():
     cli.add_argument("--full", action="store_true", help="compare every byte, including slow device reads")
     cli.add_argument("--ramoops", action="store_true",
                      help="mirror the console to reserved RAM and request PSCI reset after MACH Reboot")
+    cli.add_argument("--vm-16k", action="store_true",
+                     help="use XNU 16 KiB VM pages with 4 KiB hardware translation granules")
     args = cli.parse_args()
     sys.path.insert(0, str(ROOT / ".local/ref/UniXNU/scripts"))
     from unixnu import devicetree as fdt
@@ -137,6 +139,9 @@ def main():
     maps = device_map(serial, args.full or args.stage)
     props = disk_properties(maps, SPECS, FOLDER)
     props["system-volume-auth-blob"] = blob
+    if args.vm_16k:
+        props["m1721-vm-page-size"] = struct.pack("<I", 16384)
+        print("VM  16 KiB software pages, 4 KiB translation granules")
     if args.ramoops:
         props["m1721-ramoops-console"] = ramoops_console(serial)
     data = darwin_adt(raw, fdt, props)

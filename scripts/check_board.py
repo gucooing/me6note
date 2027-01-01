@@ -183,6 +183,10 @@ def check_window(chosen):
     require(DARWIN_SIZE == DARWIN_POOL[1] - (128 << 20) and
             chosen.get("darwinboot-memory-size") == struct.pack("<Q", DARWIN_SIZE),
             "unexpected ADT memory window")
+    if "m1721-vm-page-size" in chosen:
+        require("m1721-os-map" in chosen and DARWIN_SIZE > 1 << 30
+                and chosen["m1721-vm-page-size"] == struct.pack("<I", 16384),
+                "unexpected m1721 VM page size")
 
 
 def check_handoff(hw, adt, fdt):

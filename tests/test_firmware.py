@@ -21,8 +21,13 @@ class FirmwareTests(unittest.TestCase):
         key = "darwinboot-memory-size"
         chosen = {key: struct.pack("<Q", 1280 << 20)}
         check_window(chosen)
+        grouped = {**chosen, "m1721-os-map": b"map", "m1721-vm-page-size": struct.pack("<I", 16384)}
+        check_window(grouped)
         for wrong in ({}, {key: struct.pack("<Q", 256 << 20)},
                       {key: struct.pack("<Q", 1408 << 20)},
+                      {**chosen, "m1721-vm-page-size": struct.pack("<I", 16384)},
+                      {**grouped, "m1721-vm-page-size": struct.pack("<Q", 16384)},
+                      {**grouped, "m1721-vm-page-size": struct.pack("<I", 65536)},
                       {**chosen, "darwinboot-memory-excluded": bytes(16)},
                       {**chosen, "darwinboot-memory-outside": bytes(16)}):
             with self.subTest(chosen=wrong), self.assertRaises(ValueError):
@@ -109,6 +114,16 @@ class FirmwareTests(unittest.TestCase):
         image[1024:1024+len(version)] = version
         struct.pack_into("<I", image, 0x8000, 0x14000001)
         self.assertEqual(pack.validate_kernel(image), pc)
+        grouped = image.copy()
+        marker = b"m1721-vm-page-size\0"
+        grouped[1536:1536+len(marker)] = marker
+        with self.assertRaisesRegex(ValueError, "16 KiB"):
+            pack.validate_kernel(grouped, grouped=True)
+        struct.pack_into("<Q", grouped, boot + 32, 0x4000)
+        self.assertEqual(pack.validate_kernel(grouped, grouped=True), pc)
+        grouped[1536] ^= 1
+        with self.assertRaisesRegex(ValueError, "16 KiB"):
+            pack.validate_kernel(grouped, grouped=True)
         with self.assertRaisesRegex(ValueError, "original corecrypto"):
             pack.validate_kernel(image, storage_input=True)
 

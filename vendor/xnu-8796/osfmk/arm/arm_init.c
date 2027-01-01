@@ -392,9 +392,28 @@ arm_init(
 
 
 	{
-		/* Native non-Apple 4K builds expose the hardware page size at any RAM size. */
+		/* Keep the native 4K default unless the m1721 loader selected grouped pages. */
 #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
 		PAGE_SHIFT_CONST = ARM_PGSHIFT;
+#if defined(UNIXNU_M1721)
+		/*
+		 * The Cortex-A53 keeps 4K translation tables. XNU's PAGE_RATIO=4
+		 * path uses four adjacent PTEs per VM page on a 16K-aligned image.
+		 * Select this before initializing the VM or publishing page sizes.
+		 */
+		const uint32_t *vm_bytes = NULL;
+		if (SecureDTLookupEntry(NULL, "/chosen", &chosen) == kSuccess &&
+		    SecureDTGetProperty(chosen, "m1721-vm-page-size",
+		    (const void **)&vm_bytes, &dt_entry_size) == kSuccess) {
+			if (dt_entry_size != sizeof(*vm_bytes) || *vm_bytes != PAGE_MAX_SIZE ||
+			    args->memSize <= (1ULL << 30) ||
+			    ((args->physBase | args->virtBase | args->memSize | args->topOfKernelData) & (PAGE_MAX_SIZE - 1))) {
+				panic("m1721: invalid grouped VM page layout");
+			}
+			PAGE_SHIFT_CONST = PAGE_MAX_SHIFT;
+		}
+		chosen = NULL;
+#endif
 #else
 		/*
 		 * Select the advertised kernel page size.
@@ -417,7 +436,7 @@ arm_init(
 #endif
 
 #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
-		page_shift_user32 = ARM_PGSHIFT;
+		page_shift_user32 = PAGE_SHIFT_CONST;
 #else
 		/* 32-bit apps always see 16KB page size */
 		page_shift_user32 = PAGE_MAX_SHIFT;
