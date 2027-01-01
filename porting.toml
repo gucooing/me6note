@@ -12,13 +12,13 @@ status = "host-verified"
 components = []
 paths = ["board.toml", "feeds.toml", "os-profiles/**", "configs/**", "scripts/check_board.py", ".github/workflows/**", ".gitattributes", ".gitignore", "tests/test_image4.py"]
 inputs = ["iPhone10,1，D20AP，20H392，Darwin 22.6.0。"]
-configuration = ["ARM64，4 KiB 页，单启动核，独立内核使用源码构建的 CoreCrypto。"]
+configuration = ["ARM64，4 KiB 硬件页，存储映射默认 16 KiB 虚拟内存页，单启动核，独立内核使用源码构建的 CoreCrypto。"]
 procedure = ["比对原始 FDT、Android 启动镜像、IPSW 清单与生成的 ADT。"]
 findings = ["D20AP 的抹除和升级清单使用相同的 OS 与 SystemVolume。主机核对 6 个中断使用者、启动随机种子、系统版本与卷 UUID。每份 ADT 的本地随机数与 BNCH 相符，system-trusted 保持为 0。"]
 completion = ["原包摘要、设备标识和内存配置均通过主机检查。"]
 limits = ["平台测试标识和本地启动清单不提供 Apple 的设备个性化授权。"]
 next_action = ["对可用的安装材料核对系统封印及其签名来源。"]
-evidence = [{kind="host", reference="scripts/check_board.py", revision="92507ab70cae594b1a47343017d86f8374705534", command="python scripts/verify_port.py --device-files --ipsw .local/ipsw/iPhone_4.7_P3_16.7.16_20H392_Restore.ipsw", result="原包、两套 D20AP 清单、设备树、实机内存布局和 57 项单元测试通过。"}]
+evidence = [{kind="host", reference="scripts/check_board.py", revision="aced4326a9c3c87b955d2511e62ba11564a4f462", command="python scripts/verify_port.py --device-files --ipsw .local/ipsw/iPhone_4.7_P3_16.7.16_20H392_Restore.ipsw", result="原包、两套 D20AP 清单、设备树、实机内存布局和 60 项单元测试通过。"}]
 
 [[area]]
 id = "firmware"
@@ -32,7 +32,7 @@ findings = ["DarwinBoot 装入了含原包扩展的内核和 ADT。实屏确认 
 completion = ["固件能装入 ARM64 内核并将控制权交给 XNU。"]
 limits = ["使用 Fastboot 临时启动。XNU 不提供 Android 的 ADB。"]
 next_action = ["在固件或保留区变化时复核加载地址与实际内存容量。"]
-evidence = [{kind="device", reference="docs/hardware.md", revision="9421370179db2d113f66b8134a59193fd5750bf1", command="fastboot boot out/m1721-xnu-ram.img", result="该 UEFI 与 d6232d6 的 XNU 组合启动，实屏显示 XNU managed memory 1280 MiB、BSD root 和挂载后根卷认证错误。"}]
+evidence = [{kind="device", reference="docs/hardware.md", revision="9421370179db2d113f66b8134a59193fd5750bf1", command="fastboot boot out/m1721-xnu-ram.img", result="该 UEFI 与 ec6cd22 的 XNU 组合启动，实屏显示 XNU managed memory 1280 MiB、BSD root 和挂载后根卷认证错误。"}]
 
 [[area]]
 id = "cpu"
@@ -42,11 +42,11 @@ paths = ["drivers/ArmCpu/**", "cpu/**", "tests/gic_contract.cpp", "vendor/xnu-87
 inputs = ["Cortex-A53，GICv2，虚拟计时器 INTID 20。"]
 configuration = ["cpus=1，保留启动频率。"]
 procedure = ["检查中断映射、CPU0 注册和计时器计数。"]
-findings = ["GICD 和 GICC 各占 4 KiB，虚拟计时器为 19.2 MHz。CPU0 注册至磁盘初始化期间计时器中断计数由 26 增至 91。"]
+findings = ["GICD 和 GICC 各占 4 KiB，虚拟计时器为 19.2 MHz。CPU0 注册至磁盘初始化期间计时器中断计数由 36 增至 88。"]
 completion = ["XNU 启动核连续响应计时器中断。"]
 limits = ["GICv2 模式不支持系统挂起。未验证长时间稳定性、其他核心和外设中断。"]
-next_action = ["核对分组页配置的 TG0、TG1 及计时器中断。"]
-evidence = [{kind="device", reference="docs/hardware.md", revision="d6232d6ad35379189552d10ba3ab8b5c66a2893a", command="fastboot boot out/m1721-xnu-ram.img", result="CPU0 注册时 timer IRQs=26，disk init=0 时 timer IRQs=91。"}]
+next_action = ["实机核对中断控制器先挂接后发布是否消除了 IORegistry 警告。"]
+evidence = [{kind="device", reference="docs/hardware.md", revision="ec6cd22a38895a7ccf2f6c1433a47418d8bcddc3", command="fastboot boot out/m1721-xnu-ram.img", result="CPU0 注册时 timer IRQs=36，disk init=0 时 timer IRQs=88。"}]
 
 [[area]]
 id = "memory"
@@ -54,13 +54,13 @@ status = "device-verified"
 components = []
 paths = ["firmware/MemoryMapLib.c", "dts/**", "scripts/check_board.py", "scripts/stage_firmware.py", "vendor/xnu-8796/osfmk/arm/arm_init.c", "vendor/xnu-8796/osfmk/arm/pmap/pmap.c", "scripts/pack_firmware.py", "scripts/map_storage.py", "tests/test_firmware.py"]
 inputs = ["3 GiB DRAM，七段固定保留区。"]
-configuration = ["0xa8000000 至 0x100000000 的 1408 MiB 池中申请 1280 MiB。硬件页为 4 KiB，虚拟内存页默认为 4 KiB，--vm-16k 选择四页分组。"]
+configuration = ["0xa8000000 至 0x100000000 的 1408 MiB 池中申请 1280 MiB。硬件页为 4 KiB，存储映射默认将四页分组为 16 KiB 虚拟内存页，--vm-4k 可用于回退诊断。"]
 procedure = ["检查固件内存边界及 XNU 早期映射、内存分配器日志。"]
 findings = ["实屏确认 XNU 管理 1280 MiB，可运行 IOKit、文件解压扩展和 APFS。固件各份静态内存描述符内容一致。", "DarwinBoot 按 16 KiB 对齐启动参数和 ADT。分组模式要求所有非空内核段的虚拟起止地址对齐到 16 KiB。"]
 completion = ["启动核能通过早期映射进入内核线程并执行 IOKit。"]
 limits = ["尚未验证整个 3 GiB 内存的管理或外设 DMA。"]
-next_action = ["实机核对 16 KiB VM 页和 4 KiB 硬件页能否同时工作。"]
-evidence = [{kind="device", reference="docs/hardware.md", revision="d6232d6ad35379189552d10ba3ab8b5c66a2893a", command="fastboot boot out/m1721-xnu-ram.img", result="使用 UEFI 9421370，实屏显示 XNU managed memory 1280 MiB，内核取得根目录。"}, {kind="host", reference="scripts/map_storage.py", revision="92507ab70cae594b1a47343017d86f8374705534", command="python scripts/map_storage.py --ramoops --vm-16k", result="Android 保留区、控制台参数、1280 MiB 内存窗口和分组页字段通过 ADT 回读。"}]
+next_action = ["在已认证系统可用时核对 16 KiB 共享缓存映射。"]
+evidence = [{kind="device", reference="docs/hardware.md", revision="ec6cd22a38895a7ccf2f6c1433a47418d8bcddc3", command="fastboot boot out/m1721-xnu-ram.img", result="使用 UEFI 9421370，实屏显示 XNU managed memory 1280 MiB, VM page 16 KiB, TG0=0 TG1=2。内核取得根目录。"}, {kind="host", reference="scripts/map_storage.py", revision="2e5aaab45baff9530f48f1c979f4897e4c589020", command="python scripts/map_storage.py --ramoops --vm-4k && python scripts/map_storage.py --ramoops", result="4 KiB 回退与默认 16 KiB 模式均通过 Android 保留区、设备映射和 ADT 回读检查。"}]
 
 [[area]]
 id = "storage"
@@ -70,11 +70,11 @@ paths = ["dts/**", "docs/hardware.md", "scripts/check_board.py", "scripts/m1721_
 inputs = ["SDCC1，32 GB eMMC，p55 上的 OS.raw 和 SystemOS.raw。"]
 configuration = ["只读 PIO，镜像按 128 KiB 分块核对 SHA-256。"]
 procedure = ["复核原包、文件摘要和本机 FIEMAP。按 UUID 匹配 APFS 系统卷，分别检查挂载与认证。"]
-findings = ["本机 OS 与 SystemOS 映射为 21 和 2 段。原版 APFS 发布两个卷。根匹配使用 CA538815-24C1-4EB7-9295-4D7B0F5BB9EE，BSD 磁盘编号由本次探测决定。", "OS 事务号 257，快照数 0，未封印。SystemOS 事务号 24，完整性对象 1201，树根摘要与原包一致。", "launchd 与 dyld 共 91 条安装摘要、347 个 4 KiB 代码页全部匹配。44 份 ARM64 共享缓存共 203204 个 APFS 页和 202780 个 16 KiB 代码页，CDHash 匹配各自的原包信任缓存。"]
+findings = ["本机 OS 与 SystemOS 映射为 21 和 2 段。原版 APFS 发布两个卷。根匹配使用 CA538815-24C1-4EB7-9295-4D7B0F5BB9EE，BSD 磁盘编号由本次探测决定。", "OS 检查点 256、257 对应卷事务号 253、257，两者均无快照和封印。SystemOS 事务号 24，完整性对象 1201，树根摘要与原包一致。", "launchd 与 dyld 共 91 条安装摘要、347 个 4 KiB 代码页全部匹配。44 份 ARM64 共享缓存共 203204 个 APFS 页和 202780 个 16 KiB 代码页，CDHash 匹配各自的原包信任缓存。"]
 completion = ["在本机从 eMMC 读取两个系统镜像，按系统卷 UUID 只读挂载并取得根目录。"]
 limits = ["根卷认证返回 EAUTH（80）。安装摘要和 SystemOS 封印无法证明 OS 已获授权。尚未执行 launchd。"]
-next_action = ["核对已安装的封印根快照及其适用的设备授权。单独验证共享缓存所需的 16 KiB VM 页。"]
-evidence = [{kind="device", reference="docs/hardware.md", revision="d6232d6ad35379189552d10ba3ab8b5c66a2893a", command="fastboot boot out/m1721-xnu-ram.img", result="实屏显示 disk init=0、BSD root: disk2s1、booting xid: 0 和 rootvp not authenticated after mounting (errno 80)。"}, {kind="host", reference="scripts/apfs_seal.py", revision="92507ab70cae594b1a47343017d86f8374705534", command="python scripts/apfs_seal.py", result="OS 缺少已封印根快照。启动文件的安装记录、代码页和 CDHash 在主机核对通过。"}, {kind="host", reference="scripts/check_dyld.py", revision="92507ab70cae594b1a47343017d86f8374705534", command="python scripts/check_dyld.py --fetch", result="44 份共享缓存的页摘要、代码页、CDHash、UUID 和 51 个映射通过主机检查。缓存索引包含 2705 个镜像。"}]
+next_action = ["核对已安装的封印根快照及其适用的设备授权。"]
+evidence = [{kind="device", reference="docs/hardware.md", revision="ec6cd22a38895a7ccf2f6c1433a47418d8bcddc3", command="fastboot boot out/m1721-xnu-ram.img", result="实屏显示 disk init=0、BSD root: disk2s1、booting xid: 0 和 rootvp not authenticated after mounting (errno 80)。"}, {kind="host", reference="scripts/apfs_seal.py", revision="aced4326a9c3c87b955d2511e62ba11564a4f462", command="python scripts/apfs_seal.py", result="容器检查点 256 和 257 均无快照或封印。启动文件的安装记录、代码页和 CDHash 在主机核对通过。"}, {kind="host", reference="scripts/check_dyld.py", revision="aced4326a9c3c87b955d2511e62ba11564a4f462", command="python scripts/check_dyld.py", result="44 份共享缓存的页摘要、代码页、CDHash、UUID 和 51 个映射通过主机检查。缓存索引包含 2705 个镜像。"}]
 
 [[area]]
 id = "display"
@@ -88,7 +88,7 @@ findings = ["内核把 32 位文字缓冲区转换为 LK 的 RGB888 格式。实
 completion = ["实屏能显示原生 XNU 的多行文字和滚屏输出。"]
 limits = ["实机验证只覆盖内核文字控制台。尚未验证用户界面合成及色彩准确性。"]
 next_action = ["验证用户空间接管帧缓冲区所需的映射和行距。"]
-evidence = [{kind="device", reference="docs/hardware.md", revision="d6232d6ad35379189552d10ba3ab8b5c66a2893a", command="fastboot boot out/m1721-xnu-ram.img", result="实屏可辨认内存容量、卷编号、根快照错误和内核停止位置。"}, {kind="host", reference="tests/scanout.c", revision="92507ab70cae594b1a47343017d86f8374705534", command="zig cc -std=c11 -O2 -Wall -Wextra -Werror tests/scanout.c -o out/scanout && out/scanout", result="4 KiB 和 16 KiB 页的映射范围、像素转换与日志环绕测试通过。"}]
+evidence = [{kind="device", reference="docs/hardware.md", revision="ec6cd22a38895a7ccf2f6c1433a47418d8bcddc3", command="fastboot boot out/m1721-xnu-ram.img", result="实屏可辨认 16 KiB 页配置、卷编号、根快照错误和内核停止位置。"}, {kind="host", reference="tests/scanout.c", revision="aced4326a9c3c87b955d2511e62ba11564a4f462", command="zig cc -std=c11 -O2 -Wall -Wextra -Werror tests/scanout.c -o out/scanout && out/scanout", result="4 KiB 和 16 KiB 页的映射范围、像素转换与日志环绕测试通过。"}]
 
 [[area]]
 id = "input"
@@ -150,7 +150,7 @@ paths = ["drivers/ArmCpu/**", "firmware/entry.S", "docs/hardware.md"]
 inputs = ["PM8953 和 PMI8950。"]
 configuration = ["保留引导器设置的供电和频率。"]
 procedure = ["监测温度、电池和供电状态。"]
-findings = ["保留引导器的电压和时钟。重启回调只响应 kPERestartCPU。Android 内核启用 CONFIG_QCOM_PRESERVE_MEM，冷启动记录未证实 XNU 的 PSCI 自动重启。"]
+findings = ["保留引导器的电压和时钟。启用保留内存控制台且固件报告支持 SYSTEM_RESET 时才安装重启回调，只响应 kPERestartCPU。Android 内核启用 CONFIG_QCOM_PRESERVE_MEM，冷启动记录未证实 XNU 的 PSCI 自动重启。"]
 completion = ["在实机验证温控、电池读数与关机行为。"]
 limits = ["尚无 XNU 电源管理。"]
 next_action = ["核对 PSCI 重启、电池和温度。"]
@@ -166,8 +166,8 @@ procedure = ["检查 ARM64 Mach-O、启动表、FAT 链与压缩镜像回读，�
 findings = ["主机核对 9 个原包扩展、CoreCrypto 完整性、190 个块设备虚函数槽和 decmpfs 类型 4、14 的注册表与回调。启动副本仅省略本机 N_STAB 调试记录。", "启动清单未签名。预链接段虚拟范围按 16 KiB 对齐，磁盘文件偏移按 4 KiB 对齐。"]
 completion = ["预链接内核和 ADT 在 46 MiB FAT16 卷中完整回读，实机能装入内核和存储扩展。"]
 limits = ["AppleFSCompressionTypeZlib 已实机加载，文件解压只在主机核对。"]
-next_action = ["验证 16 KiB 页配置在实机的扩展加载和卷发现。"]
-evidence = [{kind="device", reference="docs/hardware.md", revision="d6232d6ad35379189552d10ba3ab8b5c66a2893a", command="fastboot boot out/m1721-xnu-ram.img", result="原包 CoreCrypto、AppleImage4、APFS 及 AppleFSCompressionTypeZlib 已加载，根目录可读。"}, {kind="host", reference="scripts/storage_prelink.py", revision="92507ab70cae594b1a47343017d86f8374705534", command="python scripts/storage_prelink.py --ipsw .local/ipsw/iPhone_4.7_P3_16.7.16_20H392_Restore.ipsw --kernel .local/artifacts/m1721/storage-input.macho", result="9 个扩展、导出符号、16 KiB 段边界、原包解压器代码和 FAT16 回读校验通过。"}]
+next_action = ["在已认证系统可用时核对原包解压扩展读取启动文件的结果。"]
+evidence = [{kind="device", reference="docs/hardware.md", revision="ec6cd22a38895a7ccf2f6c1433a47418d8bcddc3", command="fastboot boot out/m1721-xnu-ram.img", result="16 KiB 虚拟内存页配置下原包 CoreCrypto、AppleImage4、APFS 及 AppleFSCompressionTypeZlib 已加载，根目录可读。"}, {kind="host", reference="scripts/storage_prelink.py", revision="aced4326a9c3c87b955d2511e62ba11564a4f462", command="python scripts/storage_prelink.py --ipsw .local/ipsw/iPhone_4.7_P3_16.7.16_20H392_Restore.ipsw --kernel .local/artifacts/m1721/storage-input.macho", result="9 个扩展、导出符号、16 KiB 段边界、原包解压器代码和 FAT16 回读校验通过。"}]
 
 [[area]]
 id = "diagnostics"
@@ -181,4 +181,4 @@ findings = ["内核在 bsd_init.c:925 报告 EAUTH（80）。实屏确认带标�
 completion = ["能区分固件加载错误、内核入口与内核初始化异常。"]
 limits = ["ADB 只在 Android 可用。跨重启日志仍依赖引导器保留 RAM 和 Android 发布 pstore 文件。"]
 next_action = ["核对 PMIC 热复位与保留内存的条件，区分重启请求和实机复位原因。"]
-evidence = [{kind="device", reference="docs/hardware.md", revision="d6232d6ad35379189552d10ba3ab8b5c66a2893a", command="fastboot boot out/m1721-xnu-ram.img", result="实屏显示 XNU ramoops online、errno 80 和 MACH Reboot。Android 恢复后未读到对应的内存日志。"}]
+evidence = [{kind="device", reference="docs/hardware.md", revision="ec6cd22a38895a7ccf2f6c1433a47418d8bcddc3", command="fastboot boot out/m1721-xnu-ram.img", result="实屏显示 XNU ramoops online、errno 80 和 MACH Reboot。Android 恢复后未读到对应的内存日志。"}]

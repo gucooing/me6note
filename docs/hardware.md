@@ -18,8 +18,8 @@
 | `Security policy loaded: AppleImage4` | AppleImage4 注册了安全策略。此时尚未验证根卷 |
 | `apfs_module_start`、`apfs_sysctl_register` | 原包 APFS 扩展开始运行并注册 sysctl |
 | `m1721: CPU0 registered, GICv2 enabled` | [ArmCpu](../drivers/ArmCpu/ArmCpu.cpp) 已注册启动核并启用 GICv2。行尾的计数是采样值，单次读数不能证明计时器持续工作 |
-| `m1721: XNU ramoops … online` | 日志区头和 PSCI 调用方式检查通过，已启用内存日志和重启回调 |
-| `XNU managed memory 1280 MiB` | XNU 确认了内存窗口。带页大小输出的内核还会打印虚拟内存页大小和 TCR_EL1 的 TG0、TG1 |
+| `m1721: XNU ramoops … online` | 已启用内存日志。另看同一行的 `SYSTEM_RESET feature` 判断固件是否报告支持重启 |
+| `XNU managed memory 1280 MiB, VM page 16 KiB, TG0=0 TG1=2` | XNU 正在用 16 KiB 虚拟内存页管理 1280 MiB 内存。TCR_EL1 的两个粒度字段都对应 4 KiB 硬件页 |
 | `com.apple.AppleFSCompressionTypeZlib load succeeded` | 原包解压扩展已经加载，实际读取压缩文件还需单独确认 |
 | `SDCC1 eMMC 61071360 sectors` | 控制器已完成初始化，卡的 EXT_CSD 容量和当前访问区域符合本机 |
 | `OS GPT, NXSB and APFS System UUID verified` | XNU 从 eMMC 读回 OS 分区表、容器头和真实系统卷超级块，并核对了对应块的 SHA-256 |
@@ -31,13 +31,15 @@
 | `BSD root`、`apfs: mountroot called!` | 内核已选定设备并开始挂载。磁盘编号可能随探测顺序改变 |
 | `rootvp not authenticated after mounting` | 挂载和根目录查找成功，挂载后的根卷认证失败。尚未执行 `launchd` |
 
-实机 1280 MiB 配置下，CPU0 注册和 `disk init=0` 两个采样点的计时器中断计数从 26 增至 91。IOStorageFamily 识别了 OS 的 GPT 分区和 SystemOS 的裸容器。APFS 发布两个卷后，[IOFindBSDRoot](../vendor/xnu-8796/iokit/bsddev/IOKitBSDInit.cpp) 按 UUID 选中 `SydneyUpdate20H392.D20D201OS`。实屏记录的 `disk2s1`（主设备号 13，次设备号 4）只用于对照该次日志。
+实机使用 [XNU ec6cd22](https://github.com/gucooing/me6note/commit/ec6cd22a38895a7ccf2f6c1433a47418d8bcddc3) 和 [UEFI 9421370](https://github.com/gucooing/me6note/commit/9421370179db2d113f66b8134a59193fd5750bf1)。CPU0 注册和 `disk init=0` 两个采样点的计时器中断计数从 36 增至 88。IOStorageFamily 识别了 OS 的 GPT 分区和 SystemOS 的裸容器。APFS 发布两个卷后，[IOFindBSDRoot](../vendor/xnu-8796/iokit/bsddev/IOKitBSDInit.cpp) 按 UUID 选中 `SydneyUpdate20H392.D20D201OS`。`disk2s1`（主设备号 13，次设备号 4）只用于对照该次日志。
 
 ### 挂载与认证
 
 [`bsd_init`](../vendor/xnu-8796/bsd/kern/bsd_init.c#L860) 等待 `vfs_mountroot()` 成功，取得 `VFS_ROOT` 并设置根目录后才调用 `FSIOC_KERNEL_ROOTAUTH`。实机停在[该调用的错误分支](../vendor/xnu-8796/bsd/kern/bsd_init.c#L925)，返回 [`EAUTH`（80）](../vendor/xnu-8796/bsd/sys/errno.h)。日志同时报告找不到默认根快照，`booting xid: 0`。OS 的事务号 257 不能用作快照号。
 
-运行 `python scripts/apfs_seal.py` 可在主机独立复核两个卷。它核对 APFS 元数据校验和、快照树和卷标识。对于已封印的卷，检查器按事务号解析卷对象映射，读取完整性对象和文件系统树根块，比对树根块的 SHA-256、完整性对象和对应的原包根哈希。该检查只覆盖所读元数据，不验证整棵树或 Apple 签名。
+运行 `python scripts/apfs_seal.py` 可在主机复核两个卷。检查器逐一核对容器检查点的描述符和映射块，沿各自的对象映射读取卷标识与快照树。OS 的两个容器检查点 256、257 分别指向卷事务 253、257。两者快照树都为空，均无封印。实屏选择的 257 与第 0 块指向的当前检查点一致。
+
+对于已封印的卷，检查器按事务号读取完整性对象和文件系统树根块，比对树根块的 SHA-256、完整性对象和对应的原包根哈希。该检查只覆盖所读元数据，不验证整棵树或 Apple 签名。下表列出各卷当前检查点的结果。
 
 | 卷 | UUID | 快照数 | 封印与完整性对象 |
 | --- | --- | --- | --- |
@@ -65,17 +67,19 @@
 - 42 份子缓存与主缓存的 UUID 和地址表一致。51 段运行时映射位于 `0x180000000–0x22acf8000`，最大滑动量 `0x55304000`，符合 [ARM64 共享区](../vendor/xnu-8796/osfmk/mach/shared_region.h)。2705 个镜像中包含 launchd 直接依赖的 libSystem.B 和 libobjc.A，以及 libdyld、libdispatch 和 libsystem_kernel。
 - 启动文件和共享缓存的 CDHash 分别存在于原包的 `StaticTrustCache` 和 `Cryptex1,SystemTrustCache`。主机只核对内容与清单的一致性，不能由此推断系统已获得安装授权或手机已执行文件。
 
-[XNU 8796](../vendor/xnu-8796/bsd/kern/ubc_subr.c#L374) 接受 4 KiB 或当前虚拟内存页大小的代码签名。默认 4 KiB 虚拟内存页无法直接处理共享缓存的 16 KiB CodeDirectory。这个限制出现在加载用户程序时，独立于根卷认证。
+[XNU 8796](../vendor/xnu-8796/bsd/kern/ubc_subr.c#L374) 接受 4 KiB 或当前虚拟内存页大小的代码签名。16 KiB 虚拟内存页兼容启动文件与共享缓存的两种签名粒度。这个条件在加载用户程序时生效，独立于根卷认证。
 
-映射时加 `--vm-16k`，使 [arm_init](../vendor/xnu-8796/osfmk/arm/arm_init.c#L395) 在 VM 初始化前选用 [XNU 原生的四项页表映射](../vendor/xnu-8796/osfmk/arm/pmap/pmap.c#L614)。Cortex-A53 仍使用 4 KiB 硬件页。打包器检查所有非空段的虚拟起止地址和内核支持标记。屏幕应显示 `VM page 16 KiB, TG0=0 TG1=2`。预链接文件可在两种配置之间复用，切换时重新映射和打包。
+[映射工具](../scripts/map_storage.py)默认写入 `m1721-vm-page-size=16384`，与显式指定 `--vm-16k` 相同。[arm_init](../vendor/xnu-8796/osfmk/arm/arm_init.c#L395) 在 VM 初始化前选用 [XNU 原生的四项页表映射](../vendor/xnu-8796/osfmk/arm/pmap/pmap.c#L614)。打包器检查所有非空段的虚拟起止地址和内核支持标记。实屏确认 `VM page 16 KiB, TG0=0 TG1=2`，原包解压扩展和 APFS 均可加载。加 `--vm-4k` 可回退到 4 KiB 虚拟内存页进行诊断。切换时可复用预链接文件，需重新映射并打包。
 
 ### 定位内核异常
 
-保留第一行异常、末尾寄存器、本次 `kernel.macho`、`storage-input.macho` 和 ADT。`MACH Reboot` 表示内核请求重启。若画面停留，长按电源键返回 Android。
+保留第一行异常、末尾寄存器、本次 `kernel.macho`、`storage-input.macho` 和 ADT。[`MACH Reboot`](../vendor/xnu-8796/osfmk/arm64/machine_routines.c#L750) 在内核调用平台重启函数之前输出。判断实际复位还需查看 Android 的上电原因。
 
 `python scripts/map_storage.py --ramoops` 会比对运行中 Android 的模块参数。按[本机内核的分区顺序](https://github.com/meizucustoms/android_kernel_meizu_m1721/blob/38d4f18dec052015e93ee93bdf224ec4beed0fe7/fs/pstore/ram.c#L641-L657)，控制台占 `0x9ff77000–0x9fff7000`，长度 512 KiB，未启用 ECC。[控制台](../vendor/xnu-8796/osfmk/console/m1721_ramoops.h)只向符合原有格式的环形缓冲区追加，不写转储、ftrace、pmsg 或磁盘。若头部无效，保留实屏输出。
 
-启用成功后，重启回调在 `MACH Reboot` 后保留约 15 秒画面，再通过 SMC 请求 PSCI SYSTEM_RESET。Android 恢复后运行 `python scripts/read_console.py`。若已重新生成 ADT，使用 `--adt` 指定原件。[读回工具](../scripts/read_console.py)按本次随机标签筛选 pstore 和 Android 的 `SYSTEM_LAST_KMSG`。
+[ArmCpu](../drivers/ArmCpu/ArmCpu.cpp) 通过 [PSCI 标准接口](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/psci.h#L26-L50)查询固件版本。版本至少为 1.0 且 `PSCI_FEATURES(SYSTEM_RESET)` 返回非负值时，才会安装重启回调，在 `MACH Reboot` 后保留约 15 秒画面，再通过 SMC 请求复位。其他情况下保留末屏。中断控制器注册顺序的修正和 PSCI 查询结果尚待实机复核。
+
+Android 恢复后运行 `python scripts/read_console.py`。若已重新生成 ADT，使用 `--adt` 指定原件。[读回工具](../scripts/read_console.py)按本次随机标签筛选 pstore 和 Android 的 `SYSTEM_LAST_KMSG`。
 
 实机能显示 `XNU ramoops … online`。Android 的主电源芯片 SID0 记录了 `KPDPWR_N (Long Power Key hold)` 和硬复位冷启动，两个日志来源都未保留该次输出。需要验证自动重启时，保留末屏照片，在 `MACH Reboot` 后至少等 30 秒再手动复位。Android 内核启用 `CONFIG_QCOM_PRESERVE_MEM`，其[重启流程](https://github.com/meizucustoms/android_kernel_meizu_m1721/blob/38d4f18dec052015e93ee93bdf224ec4beed0fe7/drivers/power/reset/msm-poweroff.c#L284-L322)会另行配置 PMIC 热复位。XNU 只发 PSCI 请求。
 
@@ -146,7 +150,6 @@ SDCC1 的 SDHCI 寄存器位于 `0x07824900`，MCI 核心位于 `0x07824000`，�
 - [Orange Pi 5 的 RK3588 移植](https://github.com/Ken-u/UniXNU-orangepi5/blob/729ba25f4d67225ff3853ba1e435b95af97e59e3/porting.toml#L113-L133)提供了按 UEFI 最大连续空闲区选择窗口的方法。m1721 的 XNU 8796 只管理一段连续内存。
 - [Reno11 的 MT6896 移植](https://github.com/daoli886/UniXNU-pjh110/blob/45293110c53d3518eae0d8234d35f2060599677b/porting.toml#L17)记录了缺少 SystemOS 时 dyld 找不到 libSystem 的现象。本项目按 D20AP 的 UUID 独立检查共享缓存。
 - [Galaxy S9 的 Exynos 9810 移植](https://github.com/Scion-Project/scion-starlte/blob/ed8ee70146a311e196085aaf62a0c598cd65fa77/README.md#L376-L396)提供了实屏和保留内存日志的对照方法。两款手机的复位控制器和日志区地址各不相同。
-
 - 同为 MSM8953、3 GiB / 32 GB 的 [daisy 实机记录](https://github.com/d0pply/unixnu-daisy-ios16/blob/71247e820ff148e39d0eda59af52bdfcfafc6163/docs/ramoops_ios64.txt#L57-L116)可对照文件解压、卷发现和 `launchd` 输出。它使用 D22AP，日志记录了根卷认证错误。其用户空间运行结果不能证明 D20AP 通过了原版认证。
 - [UniXNU 的根卷检查](https://github.com/UniXNU/UniXNU/blob/259c9acd044f58fecffc9ff9d530de89bfdf34a5/scripts/check-original-apfs-root-checkpoints.py#L74-L79)区分了挂载成功和认证失败。[小米 6 构建配置](https://github.com/BLA-J/unixnu-sagit-build)与本机使用同一份 iPhone10,1 恢复包。
 - [vince](https://github.com/zjh3215588/unixnu-vince)用于对照同芯片的启动和显示。[m1721 的 postmarketOS 配置](https://github.com/ReMeizu/meizu-m1721-pmaports)与 [Android 板级配置](https://github.com/meizucustoms/android_device_meizu_m1721)用于核对硬件。屏幕行距、触控、内存与分区边界以本机采集值为准。

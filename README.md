@@ -2,7 +2,7 @@
 
 **实机已挂载 iOS 根卷，根卷认证返回 `EAUTH`（80）。** XNU 已在手机上运行，能从内置存储只读挂载 APFS 并取得根目录。内核停在 [`FSIOC_KERNEL_ROOTAUTH`](vendor/xnu-8796/bsd/kern/bsd_init.c#L923)，尚未执行 `/sbin/launchd`，也未进入 iOS 界面。
 
-适用于 3 GiB / 32 GB 的魅蓝 Note 6（m1721，骁龙 625，TCL HX8399C）。[目标系统](os-profiles/ios-16.7.16-20H392/profile.toml)为 iPhone 8 的 iOS 16.7.16（D20AP，20H392）。[内核源码](vendor/xnu-8796)为 XNU 8796.141.3，使用 ARM64、4 KiB 硬件页和单启动核。
+适用于 3 GiB / 32 GB 的魅蓝 Note 6（m1721，骁龙 625，TCL HX8399C）。[目标系统](os-profiles/ios-16.7.16-20H392/profile.toml)为 iPhone 8 的 iOS 16.7.16（D20AP，20H392）。[内核源码](vendor/xnu-8796)为 XNU 8796.141.3，使用 ARM64 和单启动核。实机已验证 1280 MiB 内存、16 KiB 虚拟内存页与 4 KiB 硬件页同时工作。
 
 ## 启动路径
 
@@ -16,10 +16,12 @@
 
 | 恢复包内容 | 实机用途 | 镜像检查 |
 | --- | --- | --- |
-| OS | 按 UUID `CA538815-24C1-4EB7-9295-4D7B0F5BB9EE` 挂载为根卷 | 事务号 257，快照数 0，未封印 |
+| OS | 按 UUID `CA538815-24C1-4EB7-9295-4D7B0F5BB9EE` 挂载为根卷 | 两个检查点均无快照和封印，当前事务号 257 |
 | Cryptex1,SystemOS | 已发布为独立卷，包含 dyld 共享缓存 | 事务号 24，已封印，文件系统树根摘要与原包一致 |
 
-抹除安装与升级安装使用同一份 OS。原包提供目标根哈希和安装元数据，缺少已经安装并封印的根快照。SystemOS 的封印只覆盖它自己的内容。Apple 的[安装授权](https://support.apple.com/guide/security/secure-software-updates-secf683e0b36/web)还会核对设备 ECID 和启动组件。目前没有可验证的方式让 m1721 获得对应的 Apple 安装授权。更换磁盘编号、增加内存或把文件刷入分区都无法补齐这两项条件。
+实屏显示 APFS 找不到默认根快照，随后报告 `booting xid: 0` 和 `root hash authentication is required`。抹除安装与升级安装使用同一份 OS。两者都提供目标根哈希和安装元数据，均未提供已封印的根快照。SystemOS 的封印只覆盖它自己的内容。
+
+[Apple 安装授权](https://support.apple.com/guide/security/secure-software-updates-secf683e0b36/web)还会核对设备 ECID 和启动组件。目前没有找到适用于 m1721 的授权途径。实屏的 `EAUTH` 只表明挂载后的根卷认证失败，不能由此推断设备授权服务器的响应。
 
 ## 准备工具和产物
 
@@ -78,9 +80,9 @@ fastboot boot out/m1721-xnu-ram.img
 
 镜像绑定本机当前文件位置，只用于临时启动。打包器生成未签名的本地启动清单，记录固件、内核和恢复包组件摘要。清单不授予 Apple 信任。原包、预链接内核、启动镜像和设备标识均留在本地。
 
-映射命令支持以下两个独立选项。
+映射命令默认使用 XNU 的[四页分组](docs/hardware.md#虚拟内存页与代码签名)，也可显式指定 `--vm-16k`。实屏显示 `VM page 16 KiB, TG0=0 TG1=2`。可按需使用以下选项。
 
-- `--vm-16k` 使用 XNU 的 [四页分组](docs/hardware.md#虚拟内存页与代码签名)，适配共享缓存的 16 KiB 代码页。默认虚拟内存页为 4 KiB。两种模式都保留根卷认证和原始代码签名检查。
-- `--ramoops` 启用保留内存控制台。若屏幕显示 `XNU ramoops … online`，内核会在 `MACH Reboot` 后等待 15 秒请求重启。Android 就绪后，在下一次生成 ADT 前运行 `python scripts/read_console.py`。本机冷启动后没有找到对应日志，请保留末屏照片。若手机停留在末屏，长按电源键可返回 Android。详见[日志与地址定位](docs/hardware.md#定位内核异常)。
+- `--vm-4k` 将虚拟内存页切回 4 KiB，仅用于内核诊断。该配置不支持原包共享缓存的 16 KiB 代码页。两种配置均保留根卷认证和原始代码签名检查。
+- `--ramoops` 启用保留内存控制台。固件报告支持 PSCI 重启时，内核才会在 `MACH Reboot` 后等 15 秒请求复位。请拍下末屏，若 30 秒后仍停在原处，可长按电源键返回 Android。Android 就绪后，在下一次生成 ADT 前运行 `python scripts/read_console.py`。冷启动可能丢失日志，详见[日志与地址定位](docs/hardware.md#定位内核异常)。
 
 如需单独排查 SDCC1，手动触发 XNU 构建并选中 `standalone`。该模式使用源码 CoreCrypto，只提供两个 BSD 设备。使用单独目录中的 `m1721-xnu-native/kernel.macho` 直接打包，跳过预链接步骤。
