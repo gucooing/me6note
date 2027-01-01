@@ -2,6 +2,7 @@
 import hashlib
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from check_board import OS
 from disk_maps import (PART_SECTORS, check_disk_properties, disk_properties, parse_fiemap)
+from read_console import extract_log
 
 VALID = """OS.raw 0 800 8
 OS.raw 8 808 232
@@ -20,6 +22,19 @@ OK"""
 
 
 class DiskMapTests(unittest.TestCase):
+    def test_read_only_current_xnu_console(self):
+        region = struct.pack("<3I", 0x9ff77000, 0x80000, 0x1234)
+        log = "m1721: XNU ramoops 00001234 online\nrootvp error\nMACH Reboot"
+        text = "Android output\nm1721: XNU ramoops deadbeef online\n" + log + "\nother text"
+        self.assertEqual(extract_log(text, region), log)
+        self.assertEqual(extract_log(log[:-1], region), log[:-1])
+        partial = log.split("\n")[0]
+        other = "m1721: XNU ramoops 22222222 online\npanic\nMACH Reboot"
+        self.assertEqual(extract_log(partial + "\n" + other, region), partial)
+        for bad in (b"", region[:8], bytes(12), region[:8] + bytes(4)):
+            with self.subTest(region=bad), self.assertRaises(ValueError):
+                extract_log(text, bad)
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

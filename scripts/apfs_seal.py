@@ -14,6 +14,8 @@ import zipfile
 
 from apfs_boot_files import check_boot_files
 from check_board import OS, ROOT, restore_identity
+from code_directory import check_macho, trust_hashes
+from install_metadata import boot_verifier
 from root_volumes import require, volume_blob, volume_superblock
 
 BLOCK = 4096
@@ -104,7 +106,7 @@ def check_tree_root(read, volume, expected):
             "APFS tree, integrity object and restore root hash disagree")
 
 
-def inspect_disk(path, profile, blob, *, cryptex, boot_files=False):
+def inspect_disk(path, profile, blob, *, cryptex, boot_files=False, verify_install=None):
     name = "SystemOS" if cryptex else "OS"
     spec = profile["verification"][name]
     base = 0 if cryptex else 34 * 512
@@ -146,14 +148,22 @@ def inspect_disk(path, profile, blob, *, cryptex, boot_files=False):
                 require(not state, "unexpected headerless file tree node")
                 return node
 
-            check_boot_files(fetch, read, u64(volume, 136), profile["verification"]["boot_files"])
+            check_boot_files(fetch, read, u64(volume, 136), profile["verification"]["boot_files"], verify_install)
         return VolumeInfo(ident, u64(volume, 16), snapshots, sealed, u64(volume, 1024))
 
 
 def check_images(archive, identity, folder):
     os_blob = volume_blob(archive, identity, OS["verification"])
     sys_blob = volume_blob(archive, identity, OS["verification"], cryptex=True)
-    system = inspect_disk(folder / "OS.raw", OS, os_blob, cryptex=False, boot_files=True)
+    install = boot_verifier(archive, identity, OS["verification"]["boot_files"])
+    trust = trust_hashes(archive, identity, cryptex=False)
+
+    def verify(path, inode, stream, data):
+        install(path, inode, stream, data)
+        slots = check_macho(data, trust)
+        print(f"OK  {path}: {slots} code slots (4 KiB), CDHash matches StaticTrustCache")
+
+    system = inspect_disk(folder / "OS.raw", OS, os_blob, cryptex=False, boot_files=True, verify_install=verify)
     cryptex = inspect_disk(folder / "SystemOS.raw", OS, sys_blob, cryptex=True)
     require(cryptex.sealed, "missing 20H392 SystemOS seal")
     for name, info in (("OS", system), ("SystemOS", cryptex)):

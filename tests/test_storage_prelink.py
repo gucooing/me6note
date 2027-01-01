@@ -8,11 +8,28 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_storage import INHERITED, METHODS, OWN, PURE, SLIDE, imports
-from storage_prelink import PRELINK, compact, omit_debug_records
+from storage_prelink import PRELINK, compact, omit_debug_records, check_decompressors
 
 
 @unittest.skipUnless((PRELINK / "native_prelink.py").is_file(), "run verify_port.py --fetch")
 class StorageLinkTests(unittest.TestCase):
+    def test_resource_fork_registration(self):
+        const = dict(va=0, filesize=0x1808)
+        code = dict(va=0x2000, filesize=0x400)
+        data = bytearray(const["filesize"])
+        table = 0x1728
+        for i, kind in enumerate((3, 4, 7, 8, 9, 10, 11, 12, 13, 14)):
+            struct.pack_into("<QQ", data, table + 16*i, kind, table - (96 if i % 2 == 0 else 48))
+        struct.pack_into("<6Q", data, table - 48, 3, *range(0x2000, 0x2014, 4))
+        def check():
+            check_decompressors(lambda a, n: data[a:a+n], code, const)
+        check()
+        for offset in (table + 144, table + 152, table - 48, table - 8):
+            data[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                check()
+            data[offset] ^= 1
+
     @classmethod
     def setUpClass(cls):
         sys.path.insert(0, str(PRELINK))

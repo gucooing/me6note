@@ -1,8 +1,4 @@
-"""Read the two type-4 boot executables on the unsealed 20H392 restore disk.
-
-Only the on-disk formats used by these two files are supported. Keep all bytes
-in memory and check the result against the pinned uncompressed file hashes.
-"""
+"""Walk 20H392 filesystem trees and read the two type-4 boot executables."""
 import hashlib
 import struct
 import zlib
@@ -13,20 +9,31 @@ BLOCK = 4096
 CHUNK = 65536
 
 
-def records(fetch, root, target, parent=None):
+def records(fetch, root, target, parent=None, *, digest=None, tree_base=None):
     """Walk only FS-tree branches covering this object ID, including split keys."""
     data = fetch(root)
     kind, subtype, flags, level, count, offset, length = struct.unpack_from("<IIHHIHH", data, 24)
     top = parent is None
     end = BLOCK - (40 if top else 0)
-    require((kind, subtype) == (2 if top else 3, 14) and level <= 8 and (top or level + 1 == parent)
-            and flags == int(top) | (2 if level == 0 else 0) and not offset
+    expected = int(top) | (2 if level == 0 else 0)
+    if digest is not None:
+        # Hashed, headerless nodes carry a child offset relative to the
+        # tree's root OID, followed by the SHA-256 of the entire child.
+        require(data[:32] == bytes(32) and hashlib.sha256(data).digest() == digest,
+                "APFS file tree node hash mismatch")
+        expected |= 0x18
+        if top:
+            tree_base = root
+    else:
+        require((kind, subtype) == (2 if top else 3, 14), "invalid APFS file tree type")
+    require(level <= 8 and (top or level + 1 == parent) and flags == expected and not offset
             and 0 < count * 8 <= length <= end - 56, "invalid APFS file tree node")
     entries = []
     for i in range(count):
         key, n, val, m = struct.unpack_from("<4H", data, 56 + 8 * i)
         start = 56 + length + key
-        require(n >= 8 and start + n <= end - val and 0 < m <= val and (not level or m == 8),
+        require(n >= 8 and start + n <= end - val and 0 < m <= val
+                and (not level or m == (40 if digest is not None else 8)),
                 "invalid APFS file tree offsets")
         packed, = struct.unpack_from("<Q", data, start)
         oid = packed & ((1 << 60) - 1)
@@ -37,7 +44,9 @@ def records(fetch, root, target, parent=None):
             break
         if level:
             if i + 1 == count or entries[i + 1][0] >= target:
-                yield from records(fetch, struct.unpack("<Q", value)[0], target, level)
+                child, = struct.unpack_from("<Q", value)
+                yield from records(fetch, (tree_base or 0) + child, target, level,
+                                   digest=value[8:] if digest is not None else None, tree_base=tree_base)
         elif oid == target:
             yield kind, key, value
 
@@ -68,7 +77,7 @@ def inflate_resource(raw, size):
     return output
 
 
-def check_boot_files(fetch, read, root, hashes):
+def check_boot_files(fetch, read, root, hashes, verify_install=None):
     for path, filetype in (("/sbin/launchd", 2), ("/usr/lib/dyld", 7)):
         oid = 2
         for component in path[1:].split("/"):
@@ -97,3 +106,5 @@ def check_boot_files(fetch, read, root, hashes):
                 and struct.unpack_from("<4I", data) == (0xfeedfacf, 0x100000c, 0, filetype),
                 f"{path}: unexpected ARM64 file")
         print(f"OK  {path}: decmpfs type 4, {size} bytes, ARM64 and SHA-256 verified offline")
+        if verify_install is not None:
+            verify_install(path, oid, stream, data)

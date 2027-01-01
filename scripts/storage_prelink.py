@@ -231,6 +231,22 @@ def check_dispatch(read, modules, by_name):
             "missing read transport")
 
 
+def check_decompressors(read, code, const):
+    """The D20AP extension registers types 13/14 without plist match keys.
+
+    Its pinned start routine loops over ten {type, registration} pairs.
+    Odd types use inline data, even types use the resource fork callbacks.
+    """
+    table = const["va"] + 0x1728
+    require(table + 10 * 16 <= const["va"] + const["filesize"], "short decmpfs table")
+    pairs = list(struct.iter_unpack("<QQ", read(table, 10 * 16)))
+    for i, kind in enumerate((3, 4, 7, 8, 9, 10, 11, 12, 13, 14)):
+        require(pairs[i] == (kind, table - (96 if kind % 2 else 48)), "wrong decmpfs registration")
+    version, *callbacks = struct.unpack("<6Q", read(table - 48, 48))
+    require(version == 3 and all(pc % 4 == 0 and code["va"] <= pc < code["va"] + code["filesize"]
+                                 for pc in callbacks), "invalid resource fork callbacks")
+
+
 def check_cache(image, np):
     """Reparse the compact image by VA as XNU will see it, independent of file ordering."""
     from build_storage import symbols
@@ -286,7 +302,9 @@ def check_cache(image, np):
     code, = [s for s in modules[ZLIB]["segments"] if s["name"] == "__TEXT_EXEC"]
     require(hashlib.sha256(read(code["va"], code["filesize"])).hexdigest() == ZLIB_TEXT_HASH,
             "unexpected D20AP file decompressor code")
-    print(f"OK  {len(MODULES)} split extensions, decmpfs type 4, sparse index, "
+    const, = [s for s in modules[ZLIB]["segments"] if s["name"] == "__DATA_CONST"]
+    check_decompressors(read, code, const)
+    print(f"OK  {len(MODULES)} split extensions, decmpfs types 4 and 14, sparse index, "
           "corecrypto text integrity and 190 block methods")
 
 
@@ -311,10 +329,13 @@ def main():
             np.exports(native, np.macho(native)) == exports,
             "kernel entry or exported symbols changed")
     print(f"OK  omitted {len(native) - len(lean)} bytes of local N_STAB records from boot copy")
-    image, report = emit(lean, original, [VOLUME, ZLIB], SLIDE, page_size=4096)
+    # Align VM ranges for both 4K and grouped 16K boots. The compact file
+    # offsets remain 4K-aligned since DarwinBoot copies each segment by VA.
+    image, report = emit(lean, original, [VOLUME, ZLIB], SLIDE, page_size=16384)
     require(set(report["components"]) == MODULES, "incomplete APFS dependency set")
     small = compact(image, np.macho)
-    require(validate_kernel(small) == entry, "native entry changed")
+    grouped = "m1721-vm-page-size" in decode_adt(adt)["/device-tree/chosen"]
+    require(validate_kernel(small, grouped=grouped) == entry, "native entry changed")
     check_cache(small, np)
     targets = {b["new_target"] for b in report["bindings"] if b["module"] == ZLIB and b["kind"] == "kernel"}
     require({"_register_decmpfs_decompressor", "_unregister_decmpfs_decompressor"} <=
