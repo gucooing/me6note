@@ -13,7 +13,9 @@ class FirmwareTests(unittest.TestCase):
         pool = b"Darwin Memory".ljust(32, b"\0")
         valid = pool + struct.pack("<QQ", 0xa8000000, 1408 << 20)
         pack.check_fd_memory(valid)
-        for table in (b"", valid + valid, valid[:-1], pool + struct.pack("<QQ", 0xa8000000, 384 << 20)):
+        pack.check_fd_memory(valid * 37)
+        stale = pool + struct.pack("<QQ", 0xa8000000, 384 << 20)
+        for table in (b"", valid[:-1], stale, stale + valid, valid + stale):
             with self.subTest(table=table), self.assertRaisesRegex(ValueError, "memory pool"):
                 pack.check_fd_memory(table)
         key = "darwinboot-memory-size"

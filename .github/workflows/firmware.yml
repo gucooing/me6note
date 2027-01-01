@@ -8,6 +8,7 @@ on:
       - firmware/**
       - drivers/DarwinBoot/**
       - scripts/stage_firmware.py
+      - scripts/pack_firmware.py
       - board.toml
       - dts/**
 
@@ -39,6 +40,7 @@ jobs:
           python3 scripts/verify_port.py --fetch
           python3 scripts/stage_firmware.py --fetch
       - name: Compile UEFI with the m1721 DarwinBoot driver
+        shell: bash
         run: |
           base="$PWD/.local/ref/UniXNU"
           fw="$PWD/.local/ref/uefi-whyred"
@@ -47,7 +49,7 @@ jobs:
             --local-module "soc:msm8953=$PWD/.local/ref/UniXNU-msm8953-common"
           mkdir -p out/uefi
           cp "$fw/Build/m1721Pkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd" out/uefi/
-          python3 scripts/pack_firmware.py --check-fd out/uefi/SILICIUM_UEFI.fd
+          python3 scripts/pack_firmware.py --check-fd out/uefi/SILICIUM_UEFI.fd 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           cd out/uefi
           test "$(stat -c '%s' SILICIUM_UEFI.fd)" = 3145728
           sha256sum SILICIUM_UEFI.fd | tee SHA256SUMS >> "$GITHUB_STEP_SUMMARY"

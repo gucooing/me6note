@@ -32,10 +32,10 @@ SUCCESS = 0x6d172101
 
 
 def check_fd_memory(data):
-    # Both SEC and DXE link MemoryMapLib. Reject an older 384 MiB pool
-    # before an otherwise valid firmware reaches AllocateWindow.
+    # Several DXE drivers statically link MemoryMapLib. Every copy must
+    # agree with SEC and the ADT before we let this FD reach AllocateWindow.
     name = b"Darwin Memory".ljust(32, b"\0")
-    require(data.count(name) == 1 and name + struct.pack("<QQ", *DARWIN_POOL) in data,
+    require(0 < data.count(name) == data.count(name + struct.pack("<QQ", *DARWIN_POOL)),
             "FD Darwin memory pool mismatch")
 
 
