@@ -8,6 +8,23 @@
 #define M1721_HEIGHT    1920u
 #define M1721_SCAN_SIZE (M1721_WIDTH * M1721_HEIGHT * 3u)
 
+/* The LK scanout and ramoops console have 4K-aligned, fixed physical
+ * addresses. Reserve and release whole VM pages, then apply the byte
+ * offset only to the pointer used by the console. */
+struct m1721_mapping {
+	uint32_t base;
+	uint32_t length;
+	uint32_t offset;
+};
+
+static inline struct m1721_mapping
+m1721_console_mapping(uint32_t address, uint32_t size, uint32_t page)
+{
+	uint32_t mask = page - 1;
+	uint32_t offset = address & mask;
+	return (struct m1721_mapping){ address - offset, (size + offset + mask) & ~mask, offset };
+}
+
 /* Four BGRX pixels become three aligned stores to the little-endian
  * RGB888 surface. Text cells and scanlines both start on 4-pixel boundaries.
  * Volatile word accesses also work for the early uncached mappings. */

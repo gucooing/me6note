@@ -133,12 +133,14 @@ m1721_attach_ramoops(uint32_t address, uint32_t length)
 	if (address != M1721_CONSOLE_PA || length != M1721_CONSOLE_SIZE || m1721_log) {
 		return 0;
 	}
-	volatile struct m1721_ramoops *log = (volatile struct m1721_ramoops *)
-	    ml_io_map_unmappable(address, length, VM_WIMG_IO);
+	struct m1721_mapping map = m1721_console_mapping(address, length, PAGE_SIZE);
+	vm_offset_t base = ml_io_map_unmappable(map.base, map.length, VM_WIMG_IO);
+	if (!base) {
+		return 0;
+	}
+	volatile struct m1721_ramoops *log = (volatile struct m1721_ramoops *)(base + map.offset);
 	if (!m1721_console_valid(log)) {
-		if (log) {
-			ml_io_unmap((vm_offset_t)log, length);
-		}
+		ml_io_unmap(base, map.length);
 		return 0;
 	}
 	m1721_log = log;
@@ -2939,8 +2941,11 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
 		    !boot_vinfo->v_offset && !new_vinfo.v_rotate &&
 		    newMapSize >= M1721_WIDTH * M1721_HEIGHT * 4) {
 			if (!m1721_panel) {
-				m1721_panel = (volatile uint32_t *)ml_io_map_unmappable(
-					M1721_PANEL_PA, round_page(M1721_SCAN_SIZE), VM_WIMG_IO);
+				struct m1721_mapping map = m1721_console_mapping(M1721_PANEL_PA, M1721_SCAN_SIZE, PAGE_SIZE);
+				vm_offset_t base = ml_io_map_unmappable(map.base, map.length, VM_WIMG_IO);
+				if (base) {
+					m1721_panel = (volatile uint32_t *)(base + map.offset);
+				}
 			}
 			if (m1721_panel) {
 				m1721_shadow = newVideoVirt;

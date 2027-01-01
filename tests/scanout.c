@@ -15,6 +15,18 @@ static uint32_t expected[M1721_SCAN_SIZE / 4 + 2];
 static void
 check_console(void)
 {
+	for (unsigned page = 4096; page <= 16384; page *= 4) {
+		struct m1721_mapping screen = m1721_console_mapping(M1721_PANEL_PA, M1721_SCAN_SIZE, page);
+		struct m1721_mapping ring = m1721_console_mapping(M1721_CONSOLE_PA, M1721_CONSOLE_SIZE, page);
+		assert((screen.base | ring.base | screen.length | ring.length) % page == 0);
+		assert(screen.base + screen.offset == M1721_PANEL_PA);
+		assert(ring.base + ring.offset == M1721_CONSOLE_PA);
+		assert(screen.base + screen.length == 0x905f0000u);
+		assert(ring.base + ring.length == (page == 4096 ? 0x9fff7000u : 0x9fff8000u));
+		assert(screen.offset + M1721_SCAN_SIZE <= screen.length);
+		assert(ring.offset + M1721_CONSOLE_SIZE <= ring.length);
+		assert(ring.base >= 0x9ff00000u && ring.base + ring.length <= 0xa0000000u);
+	}
 	static struct m1721_ramoops log;
 	assert(sizeof(log) == M1721_CONSOLE_SIZE);
 	assert(M1721_CONSOLE_PA + M1721_CONSOLE_SIZE == 0x9fff7000u);
