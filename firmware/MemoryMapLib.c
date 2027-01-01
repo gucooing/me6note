@@ -21,7 +21,9 @@ STATIC EFI_MEMORY_REGION_DESCRIPTOR mMap[] = {
   {"DBI Dump",         0x9C3D0000, 0x00027000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
   {"Log Buffer",       0x9C3F7000, 0x00008000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
   {"Info Blk",         0x9C3FF000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
-  {"Darwin Memory",    0xA8000000, 0x18000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+  // High bank above the last reserved range. Keep 128 MiB beyond the
+  // requested window for placement alignment and firmware allocations.
+  {"Darwin Memory",    0xA8000000, 0x58000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
   {"MDSS",             0x01A00000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
   {"UART",             0x078AF000, 0x00001000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
   {"APCS_GIC2",        0x0B000000, 0x00003000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE}

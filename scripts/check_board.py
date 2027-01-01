@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BOARD = tomllib.loads((ROOT / "board.toml").read_text(encoding="utf8"))
 PROFILE = ROOT / "os-profiles" / BOARD["board"]["os_profile"] / "profile.toml"
 OS = tomllib.loads(PROFILE.read_text(encoding="utf8"))
+DARWIN_POOL = (0xa8000000, 0x58000000)
+DARWIN_SIZE = int(BOARD["payload"]["adt"]["owned_memory_size"], 0)
 
 # The stock DT supplies the shape of these fields. Board ID, security domain
 # and long OS version come from the selected BuildIdentity instead.
@@ -173,6 +175,16 @@ def check_root_match(chosen):
             "expected the D20AP APFS System volume UUID")
 
 
+def check_window(chosen):
+    # The 8796 VM in this tree manages a contiguous [physBase, physBase+memSize).
+    # A loader that allocated only the head would expose other firmware pages.
+    require(not any(k.startswith("darwinboot-memory-") and k != "darwinboot-memory-size"
+                    for k in chosen), "XNU requires contiguous Darwin memory")
+    require(DARWIN_SIZE == DARWIN_POOL[1] - (128 << 20) and
+            chosen.get("darwinboot-memory-size") == struct.pack("<Q", DARWIN_SIZE),
+            "unexpected ADT memory window")
+
+
 def check_handoff(hw, adt, fdt):
     top = "/device-tree"
     require(adt[top]["model"] == b"iPhone10,1\0", "unexpected Apple model")
@@ -192,8 +204,7 @@ def check_handoff(hw, adt, fdt):
     require(top + "/chosen/memory-map" in adt, "missing XNU memory map node")
     require(len(chosen["random-seed"]) >= 64 and any(chosen["random-seed"][:64]),
             "XNU requires 64 bytes of boot entropy")
-    require(chosen["darwinboot-memory-size"] == struct.pack("<Q", 256 << 20),
-            "unexpected ADT memory window")
+    check_window(chosen)
     previous = base
     slots = reservations(hw, fdt)
     require(len(slots) == 7, "fixed reservation count changed")

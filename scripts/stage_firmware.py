@@ -5,7 +5,7 @@ import re
 import subprocess
 import tomllib
 
-from check_board import ROOT, BOARD, require, reservations
+from check_board import ROOT, BOARD, DARWIN_POOL, DARWIN_SIZE, require, reservations
 from verify_port import REF, BASE, fetch
 
 REVISION = "79be2addd3087ae1ea44edb1e3e7739789cf2486"
@@ -48,8 +48,8 @@ def check_layout():
     require(regions["Payload FAT"] == (0x40480000, 0x400000), "read-only disk")
     require(regions["Android Image"] == (0x40880000, 0x2b80000), "Linux fallback")
     require(regions["Initrd Payload"] == (0x43600000, 0x200000), "Android ramdisk")
-    require(regions["Darwin Memory"] == (0xa8000000, 0x18000000), "Darwin memory pool")
-    require(int(BOARD["payload"]["adt"]["owned_memory_size"], 0) == 0x10000000, "Darwin window")
+    require(regions["Darwin Memory"] == DARWIN_POOL, "Darwin memory pool")
+    require(DARWIN_SIZE == 1280 << 20 and sum(DARWIN_POOL) == 1 << 32, "Darwin window")
     require(0x90001000 + 3240 * 1920 <= 0x90600000 and
             0x90600000 + 4320 * 1920 <= 0x91400000, "shadow overlaps scanout or leaves splash")
     fd = config["uefi_fd"]

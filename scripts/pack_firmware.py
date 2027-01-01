@@ -12,7 +12,7 @@ import sys
 import tempfile
 import uuid
 
-from check_board import (ROOT, BOARD, OS, boot_dtb, check_android, check_handoff, check_image4,
+from check_board import (ROOT, BOARD, OS, DARWIN_POOL, DARWIN_SIZE, boot_dtb, check_android, check_handoff, check_image4,
                          decode_adt, encode_adt, require)
 from stage_firmware import BASE, SRC, check_layout, check_modules
 from handoff import KEY as LINUX_KEY
@@ -29,6 +29,14 @@ BLANK = b"-".join([b"00000000"] * 6)
 VA = 0xfffffff007004000
 PROBE_OFFSET = 4096
 SUCCESS = 0x6d172101
+
+
+def check_fd_memory(data):
+    # Both SEC and DXE link MemoryMapLib. Reject an older 384 MiB pool
+    # before an otherwise valid firmware reaches AllocateWindow.
+    name = b"Darwin Memory".ljust(32, b"\0")
+    require(data.count(name) == 1 and name + struct.pack("<QQ", *DARWIN_POOL) in data,
+            "FD Darwin memory pool mismatch")
 
 
 def validate_fd(data, *, native=False):
@@ -50,6 +58,8 @@ def validate_fd(data, *, native=False):
     stream = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=64 << 20)
     volume = stream.decompress(data[off+20:end], max_length=16 << 20)
     require(stream.eof and b"_FVH" in volume, "invalid inner volume")
+    check_fd_memory(data)
+    check_fd_memory(volume)
     for item in (b"M6RETURN", b"M1721FAT", b"DarwinBoot", b"DiskIoDxe", b"Fat"):
         require(item in volume, f"FD lacks m1721 RAM boot support: {item!r}")
     if native:
@@ -86,7 +96,8 @@ def compile_entry(span=None):
 def probe_macho():
     # A single ARM64 __TEXT and LC_UNIXTHREAD, using the same entry convention
     # as XNU. No bootloader API is called once DarwinBoot branches to this code.
-    body = compile_asm(ROOT / "probe/darwin.S", "darwin")
+    body = compile_asm(ROOT / "probe/darwin.S", "darwin", f"-DPOOL_START={DARWIN_POOL[0]:#x}",
+                       f"-DLAST_START={sum(DARWIN_POOL) - DARWIN_SIZE:#x}", f"-DWINDOW_BYTES={DARWIN_SIZE:#x}")
     size = PROBE_OFFSET + len(body)
     require(PROBE_OFFSET < size <= 0x4000, "unexpected Mach-O payload size")
     header = struct.pack("<8I", 0xfeedfacf, 0x100000c, 0, 2, 2, 72 + 288, 1, 0)
@@ -189,7 +200,7 @@ def validate_kernel(data, *, storage_input=False):
     require(any(a <= entry < backed and prot & 4 for a, _, backed, prot, _, _ in segments),
             "entry outside executable file data")
     base = segments[0][0]
-    require(base % 4096 == 0 and base + (256 << 20) < 1 << 64 and
+    require(base % 4096 == 0 and base + DARWIN_SIZE < 1 << 64 and
             segments[-1][1] - base <= 220 << 20, "kernel cannot fit the Darwin window")
     require(any(a == VA and name == b"__TEXT" for a, _, _, _, name, _ in segments) and
             b"Darwin Kernel Version 22.6.0" in data and b"m1721/xnu-8796.141.3/" in data,
@@ -310,16 +321,16 @@ def simulate(code, fd, kernel=None, adt=None):
         print("OK  native FD relocation and bounded error display")
         return
 
-    phys = 0xa9004000
+    phys = DARWIN_POOL[0] + (VA & ((32 << 20) - 1))
     pc = struct.unpack_from("<Q", kernel, 32 + 72 + 272)[0] - VA + phys
     cpu.mem_map(phys, 0x8000 + ((len(adt) + 4095) & ~4095))
     cpu.mem_write(phys, kernel)
     cpu.mem_write(phys + 0x8000, adt)
     args = bytearray(0x2e0)
     top = phys + 0x8000 + ((len(adt) + 0x3fff) & ~0x3fff)
-    struct.pack_into("<HH4x4Q6Q8xQI", args, 0, 2, 2, VA, phys, 0x10000000, top,
+    struct.pack_into("<HH4x4Q6Q8xQI", args, 0, 2, 2, VA, phys, DARWIN_SIZE, top,
                      0x90600000, 1, 4320, 1080, 1920, 32, VA + 0x8000, len(adt))
-    struct.pack_into("<Q", args, 0x2d8, 0x10000000)
+    struct.pack_into("<Q", args, 0x2d8, DARWIN_SIZE)
     for start, arg, status, corrupt in ((pc, phys + 0x4000, SUCCESS, None),
                                         (pc, phys, 0x6d000002, None),
                                         (pc, phys + 0x4000, 0x6d000003, 0x2d8),
@@ -344,7 +355,7 @@ def simulate(code, fd, kernel=None, adt=None):
         values = [int(part, 16) for part in fields.split(b"-")]
         require(values[0] == status, f"bad result marker: {fields!r}")
         if status == SUCCESS:
-            require(values[1:5] == [phys, 0x10000000, len(adt), 0x90600000], "boot_args mismatch")
+            require(values[1:5] == [phys, DARWIN_SIZE, len(adt), 0x90600000], "boot_args mismatch")
         block[offset:offset+len(fields)] = fields
         require(cpu.mem_read(FDT, len(block)) == block, "FDT overrun")
     print("OK  FD relocation, Mach-O boot_args, bad pointer and EFI refusal return to Linux")

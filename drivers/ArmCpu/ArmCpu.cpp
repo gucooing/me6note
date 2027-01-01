@@ -9,6 +9,7 @@
 #include <libkern/c++/OSSymbol.h>
 #include <libkern/libkern.h>
 #include <machine/machine_routines.h>
+#include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
 #include "ArmCpuSleep.h"
 #include "M1721Gic.h"
@@ -651,6 +652,7 @@ bool ArmCpu::start (IOService *provider)
   if (!bootInitialized) { initCPU (true); }
   if (gIsGicV2 && armcpu_gic_ready) {
     m1721ConsoleStart ();
+    IOLog ("m1721: XNU managed memory %llu MiB\n", static_cast<unsigned long long> (max_mem >> 20));
     IOLog ("m1721: CPU%u registered, GICv2 enabled, timer IRQs=%llu\n", logicalId, armcpu_timer_interrupts);
   }
   registerService ();

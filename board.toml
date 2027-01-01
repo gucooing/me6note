@@ -61,7 +61,8 @@ title = "Meizu M6 Note"
 dram_size = "0xc0000000"
 
 [payload.adt]
-owned_memory_size = "0x10000000"
+# Single contiguous allocation. XNU 8796 does not consume a hole table.
+owned_memory_size = "0x50000000"
 chip_id = "8015"
 unique_chip_id = "required"
 

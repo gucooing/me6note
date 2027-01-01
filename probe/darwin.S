@@ -22,10 +22,10 @@
     add w0, w0, #1
     adr x9, .Lstart
     sub x9, x9, #0x1000
-    mov x10, #0xa8000000
+    mov x10, #POOL_START
     cmp x9, x10
     b.lo .Lreturn
-    mov x10, #0xb0000000
+    mov x10, #LAST_START
     cmp x9, x10
     b.hi .Lreturn
     add x10, x9, #0x4000
@@ -43,7 +43,7 @@
     movk w11, #2, lsl #16
     cmp w10, w11
     b.ne .Lreturn
-    mov x10, #0x10000000
+    mov x10, #WINDOW_BYTES
     cmp x2, x10
     b.ne .Lreturn
     ldr x11, [x8, #0x18]

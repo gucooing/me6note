@@ -5,9 +5,27 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import pack_firmware as pack
+from check_board import check_window
 
 
 class FirmwareTests(unittest.TestCase):
+    def test_contiguous_high_bank(self):
+        pool = b"Darwin Memory".ljust(32, b"\0")
+        valid = pool + struct.pack("<QQ", 0xa8000000, 1408 << 20)
+        pack.check_fd_memory(valid)
+        for table in (b"", valid + valid, valid[:-1], pool + struct.pack("<QQ", 0xa8000000, 384 << 20)):
+            with self.subTest(table=table), self.assertRaisesRegex(ValueError, "memory pool"):
+                pack.check_fd_memory(table)
+        key = "darwinboot-memory-size"
+        chosen = {key: struct.pack("<Q", 1280 << 20)}
+        check_window(chosen)
+        for wrong in ({}, {key: struct.pack("<Q", 256 << 20)},
+                      {key: struct.pack("<Q", 1408 << 20)},
+                      {**chosen, "darwinboot-memory-excluded": bytes(16)},
+                      {**chosen, "darwinboot-memory-outside": bytes(16)}):
+            with self.subTest(chosen=wrong), self.assertRaises(ValueError):
+                check_window(wrong)
+
     def test_volume_sizes(self):
         for size, length in ((pack.DISK_SIZE, 513), (pack.NATIVE_SIZE, pack.DISK_SIZE + 23)):
             with self.subTest(size=size):
