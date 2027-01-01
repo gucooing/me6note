@@ -28,6 +28,26 @@ def extract_log(text, region):
     return (before + reboot).strip()
 
 
+def reset_info(messages):
+    """Keep the primary PMIC's reasons. SID2 reports the secondary power rail."""
+    prefixes = ("PMIC@SID0 Power-on reason: ", "PMIC@SID0: Power-off reason: ")
+    lines = []
+    for line in messages.splitlines():
+        for prefix in prefixes:
+            if prefix in line:
+                lines.append(line[line.index(prefix):].strip())
+    return "\n".join(lines)
+
+
+def read_reset_info(serial):
+    try:
+        data = adb(serial, "shell", """su -c 'dmesg | grep -F "PMIC@SID0" | grep -F "reason:"'""",
+                   timeout=15)
+    except (OSError, ValueError):
+        return ""
+    return reset_info(data)
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--adt", type=Path, default=ROOT / "out/m1721-test.adt",
@@ -37,6 +57,11 @@ def main():
     region = chosen.get("m1721-ramoops-console", b"")
     marker = console_marker(region)
     serial = devices((ROOT / ".local/capture/live.dtb").read_bytes())
+    # These describe the current Android boot, which may be later than the
+    # XNU run in DropBox. Do not insert them into the tagged kernel log.
+    reset = read_reset_info(serial)
+    if reset:
+        print("Current Android boot:", reset, sep="\n", file=sys.stderr)
     # Android may already have archived the last kernel message. Filter on
     # the device so unrelated Android records stay on the phone.
     select = f'sed -n "/{marker}/,/MACH Reboot/p"'

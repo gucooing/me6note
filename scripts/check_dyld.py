@@ -222,7 +222,7 @@ def check_set(names, get):
     require(len(compressed) == 3, "unexpected type 14 file count")
     offset, images = struct.unpack_from("<II", main, 448)
     require(images == 2705 and 512 <= offset <= len(main) - 32 * images, "invalid image list")
-    needed = {b"/usr/lib/libSystem.B.dylib", b"/usr/lib/system/libdyld.dylib",
+    needed = {b"/usr/lib/libSystem.B.dylib", b"/usr/lib/libobjc.A.dylib", b"/usr/lib/system/libdyld.dylib",
               b"/usr/lib/system/libdispatch.dylib", b"/usr/lib/system/libsystem_kernel.dylib"}
     for i in range(images):
         address, _, _, at, _ = struct.unpack_from("<3QII", main, offset + 32 * i)
@@ -236,7 +236,7 @@ def check_set(names, get):
     print("COMPATIBILITY  Stock XNU 8796 with 4 KiB VM pages rejects 16 KiB CodeDirectories")
     print("OK  decmpfs type 14:", ", ".join(compressed))
     print(f"OK  {images} images, {len(ranges)} mappings, {BASE:#x}..{BASE + span:#x}, max slide {slide:#x}")
-    print("OK  cache contains libSystem.B, libdyld, libdispatch and libsystem_kernel")
+    print("OK  cache contains libSystem.B, libobjc.A, libdyld, libdispatch and libsystem_kernel")
 
 
 def verify(disk, hash_root, inflate, trust):

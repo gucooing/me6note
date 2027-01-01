@@ -36,8 +36,10 @@ class CodeDirectoryTests(unittest.TestCase):
     def test_four_k_partial_slot(self):
         image = bytearray(4096 + 16)
         struct.pack_into("<I", image, 0, 0xfeedfacf)
-        struct.pack_into("<II", image, 16, 1, 16)
+        struct.pack_into("<II", image, 16, 2, 16 + 72)
         struct.pack_into("<4I", image, 32, 29, 16, len(image), 20 + 96 + 64)
+        struct.pack_into("<II16s4Q4I", image, 48, 25, 72, b"__TEXT", 0x100000000,
+                         PAGE, 0, 4096, 5, 5, 0, 0)
         sig, _, trust = signed_fixture(image, 12)
         image.extend(sig)
         self.assertEqual(check_macho(image, trust), 2)
@@ -45,6 +47,11 @@ class CodeDirectoryTests(unittest.TestCase):
             bad = image.copy()
             bad[i] ^= 1
             with self.subTest(at=i), self.assertRaises(ValueError):
+                check_macho(bad, trust)
+        for off in (72, 80, 88):
+            bad = image.copy()
+            bad[off + 1] |= 0x10
+            with self.subTest(at=off), self.assertRaisesRegex(ValueError, "mapping"):
                 check_macho(bad, trust)
 
     def test_cache_directory_and_sealed_pages_are_independent(self):

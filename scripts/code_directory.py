@@ -78,15 +78,23 @@ def check_macho(data, trust):
     at, end = 32, 32 + size
     require(end <= len(data) and 0 < count <= size // 8, "invalid load command table")
     signature = None
+    segments = []
     for _ in range(count):
         require(at + 8 <= end, "short load command")
         kind, n = struct.unpack_from("<II", data, at)
         require(n % 8 == 0 and 8 <= n <= end - at, "invalid load command")
-        if kind == 0x1d:
+        if kind == 0x19:  # LC_SEGMENT_64
+            require(n >= 72, "short segment command")
+            vm, span, offset, length = struct.unpack_from("<4Q", data, at + 24)
+            require((vm | span | offset) % 16384 == 0 and 0 < span and vm + span < 1 << 64
+                    and length <= span and offset + length <= len(data)
+                    and (not segments or vm >= segments[-1]), "bad 16 KiB executable mapping")
+            segments.append(vm + span)
+        elif kind == 0x1d:
             require(n == 16 and signature is None, "invalid LC_CODE_SIGNATURE")
             signature = struct.unpack_from("<II", data, at + 8)
         at += n
-    require(at == end and signature, "missing LC_CODE_SIGNATURE")
+    require(at == end and signature and segments, "missing LC_CODE_SIGNATURE or segments")
     limit, length = signature
     require(end <= limit and limit + length == len(data), "invalid Mach-O signature range")
     # The last code slot ends at codeLimit, unlike the installer's padded block.

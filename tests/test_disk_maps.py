@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from check_board import OS
 from disk_maps import (PART_SECTORS, check_disk_properties, disk_properties, parse_fiemap)
-from read_console import extract_log
+from read_console import extract_log, reset_info
 
 VALID = """OS.raw 0 800 8
 OS.raw 8 808 232
@@ -22,6 +22,13 @@ OK"""
 
 
 class DiskMapTests(unittest.TestCase):
+    def test_reset_info_keeps_primary_pmic_only(self):
+        on = "PMIC@SID0 Power-on reason: Triggered from Hard Reset and 'cold' boot"
+        off = "PMIC@SID0: Power-off reason: Triggered from KPDPWR_N (Long Power Key hold)"
+        msg = f"[0.28] pm: {on}\n[0.28] pm: {off}\nPMIC@SID2: Power-off reason: PS_HOLD"
+        self.assertEqual(reset_info(msg), on + "\n" + off)
+        self.assertEqual(reset_info("unrelated logs\nPMIC@SID2 Power-on reason: PON1"), "")
+
     def test_read_only_current_xnu_console(self):
         region = struct.pack("<3I", 0x9ff77000, 0x80000, 0x1234)
         log = "m1721: XNU ramoops 00001234 online\nrootvp error\nMACH Reboot"
