@@ -9,7 +9,7 @@ import uuid
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from apfs_seal import BLOCK, VolumeInfo, inspect_disk
+from apfs_seal import BLOCK, VolumeInfo, checkpoint_volumes, inspect_disk
 from apfs_boot_files import inflate_resource, records
 from test_volumes import apfs_blocks
 
@@ -25,7 +25,11 @@ def checksum(block):
 def fixture():
     blocks = list(map(bytearray, apfs_blocks())) + [bytearray(BLOCK) for _ in range(6)]
     nx, _, _, volume, snap, omap, index, leaf, meta, root = blocks
-    struct.pack_into("<Q", nx, 40, len(blocks))
+    struct.pack_into("<Q", nx, 8, 1)
+    struct.pack_into("<I", nx, 24, 0x80000001)
+    struct.pack_into("<Q", nx, 40, len(blocks) + 4)
+    struct.pack_into("<IIQ", nx, 104, 4, 0, 10)
+    struct.pack_into("<IIII", nx, 128, 2, 0, 0, 2)
     struct.pack_into("<Q", volume, 56, 0x28)
     struct.pack_into("<QQQQ", volume, 128, 5, 1203, 0, 4)
     struct.pack_into("<H", volume, 964, 0)
@@ -49,6 +53,15 @@ def fixture():
     blob = struct.pack("<4I", 2, 0, 1, 32) + meta[128:160] + bytes(160)
     for block in blocks[:-1]:
         checksum(block)
+    # The ring wrapped. The newest descriptor is physically first.
+    for index, xid in ((0, 15), (2, 14)):
+        cmap = bytearray(BLOCK)
+        struct.pack_into("<QQIIII", cmap, 8, 10 + index, xid, 0x4000000c, 0, 1, 1)
+        desc = nx.copy()
+        struct.pack_into("<Q", desc, 16, xid)
+        struct.pack_into("<III", desc, 128, (index + 2) % 4, 0, index)
+        desc[984] = 3
+        blocks.extend([checksum(cmap), checksum(desc)])
     return blocks, blob
 
 
@@ -59,8 +72,8 @@ class SealTests(unittest.TestCase):
         self.path = Path(tmp.name) / "test.raw"
         self.blocks, self.blob = fixture()
         self.ident = ident = str(uuid.UUID(bytes=bytes(self.blocks[3][240:256]))).upper()
-        self.profile = {"verification": {"SystemOS": {"sectors": 80, "volume_uuid": ident},
-                                        "OS": {"sectors": 147}},
+        self.profile = {"verification": {"SystemOS": {"sectors": 112, "volume_uuid": ident},
+                                        "OS": {"sectors": 179}},
                         "payload": {"adt": {"root_match_volume_uuid": ident}}}
 
     def inspect(self, cryptex=True):
@@ -73,6 +86,49 @@ class SealTests(unittest.TestCase):
     def test_sealed_cryptex(self):
         self.assertEqual(self.inspect(), VolumeInfo(self.ident, 12, 0, True, 1201))
 
+    def test_checkpoints_distinguish_container_and_volume_transactions(self):
+        def transactions():
+            return [(xid, struct.unpack_from("<Q", v, 16)[0])
+                    for xid, v in checkpoint_volumes(self.blocks.__getitem__, len(self.blocks) * BLOCK)]
+
+        self.assertEqual(transactions(), [(14, 12), (15, 12)])
+        self.blocks[12:] = [bytes(BLOCK)] * 2
+        self.assertEqual(transactions(), [(15, 12)])
+        self.blocks[10:12] = [bytes(BLOCK)] * 2
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            transactions()
+
+    def test_reject_bad_checkpoint_even_if_block_zero_is_valid(self):
+        for index, offset, value in ((0, 104, 65), (0, 112, 11), (10, 16, 14), (10, 32, 0),
+                                     (10, 36, 102), (11, 88, 1), (11, 136, 3), (12, 8, 10),
+                                     (13, 16, 16), (13, 72, 1), (13, 128, 1), (13, 184, 1)):
+            self.blocks, self.blob = fixture()
+            self.blocks[index][offset] = value
+            checksum(self.blocks[index])
+            with self.subTest(block=index, offset=offset), self.assertRaises(ValueError):
+                self.inspect()
+
+    def test_each_checkpoint_uses_its_own_volume_map(self):
+        # Make the older checkpoint reference a different, unsealed copy.
+        older = self.blocks[13]
+        struct.pack_into("<Q", older, 160, 14)
+        checksum(older)
+        omap, tree, volume = (block.copy() for block in self.blocks[1:4])
+        struct.pack_into("<Q", omap, 48, 15)
+        struct.pack_into("<Q", tree, 4048, 16)
+        struct.pack_into("<Q", volume, 56, 8)
+        struct.pack_into("<QQ", volume, 1024, 0, 0)
+        self.blocks.extend(map(checksum, (omap, tree, volume)))
+        for index in (0, 11, 13):
+            struct.pack_into("<Q", self.blocks[index], 40, len(self.blocks))
+            checksum(self.blocks[index])
+        self.profile["verification"]["SystemOS"]["sectors"] = len(self.blocks) * 8
+        self.assertTrue(self.inspect().sealed)
+        volume[240] ^= 1
+        checksum(volume)
+        with self.assertRaisesRegex(ValueError, "volume identity"):
+            self.inspect()
+
     def test_unsealed_system(self):
         volume = self.blocks[3]
         struct.pack_into("<H", volume, 964, 1)
@@ -82,10 +138,10 @@ class SealTests(unittest.TestCase):
         self.assertEqual(self.inspect(False), VolumeInfo(self.ident, 12, 0, False, 0))
 
     def test_check_root_block_and_restore_payload_independently(self):
-        self.blocks[-1][-1] ^= 1
+        self.blocks[9][-1] ^= 1
         with self.assertRaisesRegex(ValueError, "disagree"):
             self.inspect()
-        self.blocks[-1][-1] ^= 1
+        self.blocks[9][-1] ^= 1
         self.blob = self.blob[:16] + bytes(192)
         with self.assertRaisesRegex(ValueError, "disagree"):
             self.inspect()

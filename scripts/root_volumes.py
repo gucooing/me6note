@@ -114,9 +114,10 @@ class OsDisk:
         raise ValueError("missing APFS metadata block")
 
 
-def volume_superblock(read_block, extent):
-    """Follow the 20H392 container's single-leaf object map to the live volume."""
-    nx = read_block(0)
+def volume_superblock(read_block, extent, *, nx=None):
+    """Resolve the single volume from block zero or a specified 20H392 checkpoint."""
+    if nx is None:
+        nx = read_block(0)
     apfs_size(nx, extent)
     xid, = struct.unpack_from("<Q", nx, 16)
     omap, = struct.unpack_from("<Q", nx, 160)

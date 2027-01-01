@@ -16,7 +16,7 @@ from apfs_boot_files import check_boot_files
 from check_board import OS, ROOT, restore_identity
 from code_directory import check_macho, trust_hashes
 from install_metadata import boot_verifier
-from root_volumes import require, volume_blob, volume_superblock
+from root_volumes import apfs_size, require, volume_blob, volume_superblock
 
 BLOCK = 4096
 SEALED = 0x20  # APFS_INCOMPAT_SEALED_VOLUME
@@ -47,6 +47,51 @@ def check_object(block):
     hi = mod - (a + lo) % mod
     require((lo, hi) == struct.unpack_from("<II", block), "bad APFS object checksum")
     return block
+
+
+def checkpoint_volumes(read, extent):
+    """Audit the checkpoint descriptor rings of the immutable 20H392 images.
+
+    In both images each populated checkpoint consists of one final map and
+    one NXSB. Block zero is a separate copy with different write counters.
+    A checkpoint XID is not a snapshot XID or even necessarily the volume XID.
+    """
+    first = check_object(read(0))
+    apfs_size(first, extent)
+    count, = struct.unpack_from("<I", first, 104)
+    base = u64(first, 112)
+    require(2 <= count <= 64 and 0 < base <= extent // BLOCK - count,
+            "unsupported checkpoint descriptor area")
+    result = {}
+    occupied = set()
+    used = set()
+    for index in range(count):
+        nx = read(base + index)
+        if not any(nx):
+            continue
+        occupied.add(index)
+        if nx[32:36] != b"NXSB":
+            continue
+        check_object(nx)
+        xid = u64(nx, 16)
+        start = (index - 1) % count
+        require(0 < xid <= u64(first, 16) and xid not in result and
+                u64(nx, 8) == 1 and u64(nx, 24) == 0x80000001 and
+                nx[32:48] == first[32:48] and nx[72:88] == first[72:88] and
+                nx[104:128] == first[104:128] and u64(nx, 184) == u64(first, 184) and
+                struct.unpack_from("<II", nx, 136) == (start, 2) and
+                struct.unpack_from("<I", nx, 128)[0] == (index + 1) % count,
+                "invalid checkpoint descriptor")
+        cmap = check_object(read(base + start))
+        require(struct.unpack_from("<QQIII", cmap, 8) == (base + start, xid, 0x4000000c, 0, 1)
+                and 0 < struct.unpack_from("<I", cmap, 36)[0] <= (BLOCK - 40) // 40,
+                "invalid checkpoint map")
+        used.update((start, index))
+        result[xid] = volume_superblock(lambda n: check_object(read(n)), extent, nx=nx)
+        if xid == u64(first, 16):
+            require(nx[8:192] == first[8:192], "active checkpoint differs from block zero")
+    require(used == occupied and u64(first, 16) in result, "incomplete checkpoint descriptors")
+    return sorted(result.items())
 
 
 def lookup(read, omap, oid, xid):
@@ -106,6 +151,26 @@ def check_tree_root(read, volume, expected):
             "APFS tree, integrity object and restore root hash disagree")
 
 
+def inspect_volume(read, volume, target, name, expected_hash):
+    """Check one checkpoint's volume and snapshot tree independently."""
+    ident = str(uuid.UUID(bytes=volume[240:256])).upper()
+    require(ident == target and struct.unpack_from("<H", volume, 964)[0] == (0 if name == "SystemOS" else 1),
+            f"{name}: unexpected APFS volume identity or role")
+    snapshots = u64(volume, 216)
+    snap_oid = u64(volume, 152)
+    snap = check_object(read(snap_oid))
+    require(u64(snap, 8) == snap_oid and 0 < u64(snap, 16) <= u64(volume, 16) and
+            struct.unpack_from("<II", snap, 24) == (0x40000002, 0x10) and
+            bool(struct.unpack_from("<I", snap, 36)[0]) == bool(snapshots),
+            f"{name}: inconsistent snapshot tree")
+    sealed = bool(u64(volume, 56) & SEALED)
+    require(sealed == bool(u64(volume, 1024)) == bool(u64(volume, 1032)),
+            f"{name}: inconsistent APFS integrity/extent metadata")
+    if sealed:
+        check_tree_root(read, volume, expected_hash)
+    return VolumeInfo(ident, u64(volume, 16), snapshots, sealed, u64(volume, 1024))
+
+
 def inspect_disk(path, profile, blob, *, cryptex, boot_files=False, verify_install=None):
     name = "SystemOS" if cryptex else "OS"
     spec = profile["verification"][name]
@@ -124,24 +189,18 @@ def inspect_disk(path, profile, blob, *, cryptex, boot_files=False, verify_insta
             require(len(data) == BLOCK, f"{name}: truncated block")
             return data
 
-        volume = volume_superblock(lambda n: check_object(read(n)), extent)
-        ident = str(uuid.UUID(bytes=volume[240:256])).upper()
         target = spec["volume_uuid"] if cryptex else profile["payload"]["adt"]["root_match_volume_uuid"]
-        require(ident == target and struct.unpack_from("<H", volume, 964)[0] == (0 if cryptex else 1),
-                f"{name}: unexpected APFS volume identity or role")
-        snapshots = u64(volume, 216)
-        snap_oid = u64(volume, 152)
-        snap = check_object(read(snap_oid))
-        require(u64(snap, 8) == snap_oid and 0 < u64(snap, 16) <= u64(volume, 16) and
-                struct.unpack_from("<II", snap, 24) == (0x40000002, 0x10) and
-                bool(struct.unpack_from("<I", snap, 36)[0]) == bool(snapshots),
-                f"{name}: inconsistent snapshot tree")
-        sealed = bool(u64(volume, 56) & SEALED)
-        require(sealed == bool(u64(volume, 1024)) == bool(u64(volume, 1032)),
-                f"{name}: inconsistent APFS integrity/extent metadata")
-        if sealed:
-            check_tree_root(read, volume, blob[16:48])
-        elif boot_files:
+        checkpoints = checkpoint_volumes(read, extent)
+        reports = [(xid, inspect_volume(read, v, target, name, blob[16:48])) for xid, v in checkpoints]
+        if boot_files:
+            for xid, report in reports:
+                print(f"{name}  checkpoint={xid}  volume_xid={report.xid}  "
+                      f"snapshots={report.snapshots}  sealed={report.sealed}")
+
+        # Only the newest checkpoint, checked against block zero, supplies files.
+        _, volume = checkpoints[-1]
+        _, active = reports[-1]
+        if boot_files and not active.sealed:
             @lru_cache(maxsize=64)
             def fetch(oid):
                 node, state = lookup(read, u64(volume, 128), oid, u64(volume, 16))
@@ -149,7 +208,7 @@ def inspect_disk(path, profile, blob, *, cryptex, boot_files=False, verify_insta
                 return node
 
             check_boot_files(fetch, read, u64(volume, 136), profile["verification"]["boot_files"], verify_install)
-        return VolumeInfo(ident, u64(volume, 16), snapshots, sealed, u64(volume, 1024))
+        return active
 
 
 def check_images(archive, identity, folder):
