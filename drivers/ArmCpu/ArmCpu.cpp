@@ -637,6 +637,11 @@ bool ArmCpu::start (IOService *provider)
   if ((controller == nullptr) || (controller->initCPUInterruptController (cpuCount, 1) != kIOReturnSuccess)) {
     panic ("ArmCpu: CPU interrupt controller allocation failed");
   }
+  // registerCPUInterruptController publishes an IOService before installing
+  // the platform interrupt handler. Give it a path to the registry root.
+  if (!controller->attach (this)) {
+    panic ("ArmCpu: unable to attach the CPU interrupt controller");
+  }
   controller->registerCPUInterruptController ();
   controller->enableCPUInterrupt (this);
   if (controller->registerInterrupt (provider, logicalId, this, &ArmCpu::dispatch, nullptr) != kIOReturnSuccess) {
@@ -752,8 +757,19 @@ static void m1721ConsoleStart (void)
     bool hvc = false;
     if (!PE_halt_restart && psciConduit (&hvc) && !hvc &&
         m1721_attach_ramoops (region[0], region[1])) {
-      PE_halt_restart = m1721Restart;
-      IOLog ("m1721: XNU ramoops %08x online, PSCI restart after 15 seconds\n", region[2]);
+      // The Android kernel uses a separate PMIC driver. Its reboot support
+      // doesn't imply that the firmware implements PSCI SYSTEM_RESET.
+      const int32_t version = static_cast<int32_t> (psciCall (false, 0x84000000, 0, 0, 0));
+      const int32_t reset = version >= 0x10000 ?
+          static_cast<int32_t> (psciCall (false, 0x8400000a, 0x84000009, 0, 0)) : -1;
+      IOLog ("m1721: XNU ramoops %08x online, PSCI version=%x SYSTEM_RESET feature=%d\n",
+             region[2], static_cast<uint32_t> (version), reset);
+      if (reset >= 0) {
+        PE_halt_restart = m1721Restart;
+        IOLog ("m1721: requesting reset 15 seconds after MACH reboot\n");
+      } else {
+        IOLog ("m1721: no PSCI reset advertised, keep screen for manual restart\n");
+      }
     } else {
       IOLog ("m1721: ramoops unavailable, keeping screen console\n");
     }

@@ -115,9 +115,12 @@ def main():
     cli.add_argument("--stage", action="store_true", help="copy both images to a new Android directory first")
     cli.add_argument("--full", action="store_true", help="compare every byte, including slow device reads")
     cli.add_argument("--ramoops", action="store_true",
-                     help="mirror the console to reserved RAM and request PSCI reset after MACH Reboot")
-    cli.add_argument("--vm-16k", action="store_true",
-                     help="use XNU 16 KiB VM pages with 4 KiB hardware translation granules")
+                     help="mirror the console to reserved RAM and request PSCI reset if advertised")
+    pages = cli.add_mutually_exclusive_group()
+    pages.add_argument("--vm-16k", dest="vm_16k", action="store_true", default=True,
+                       help="use 16 KiB VM pages over 4 KiB translation granules (default)")
+    pages.add_argument("--vm-4k", dest="vm_16k", action="store_false",
+                       help="diagnose a native 4 KiB VM boot, incompatible with 16 KiB cache code slots")
     args = cli.parse_args()
     sys.path.insert(0, str(ROOT / ".local/ref/UniXNU/scripts"))
     from unixnu import devicetree as fdt
